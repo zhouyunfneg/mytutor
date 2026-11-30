@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
+import AdvancedTutorials from './AdvancedTutorials.jsx';
 
 const STATUS = {
   not_installed: { label: '未安装', cls: 'text-ink-faint' },
@@ -281,6 +282,8 @@ export default function PackPanel({ onSelectPack, onResume, onRestart, onDetailC
                 </div>
               );
             })}
+            {/* 进阶教程固定放在入门目录之后；未配置的语言自动隐藏，不改变技能树与学习进度 */}
+            <AdvancedTutorials packId={detail.id} />
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto text-[11px] font-mono text-ink-soft bg-paper-deep/60 border border-line rounded-lg p-3 whitespace-pre-wrap">

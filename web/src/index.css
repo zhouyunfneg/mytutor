@@ -219,6 +219,163 @@ input, select, textarea {
   border-color: rgba(179, 112, 95, 0.35);
 }
 
+/* 进阶教程：与入门目录同处学习书，但用灰绿描边、印章标签和独立层级区分。
+   内容保持可展开，避免挤占上方入门目录与中间讲解区；无配置的语言不渲染。 */
+.advanced-tutorial {
+  margin-top: 0.875rem;
+  border: 1px solid rgba(109, 138, 119, 0.42);
+  border-radius: 10px;
+  background: rgba(235, 239, 231, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 8px 22px -18px rgba(70, 62, 50, 0.35);
+  overflow: hidden;
+}
+.advanced-tutorial * { min-width: 0; }
+.advanced-tutorial-head {
+  padding: 0.75rem;
+  border-bottom: 1px solid rgba(109, 138, 119, 0.22);
+  background: rgba(252, 250, 244, 0.36);
+}
+.advanced-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--color-pine-deep);
+  color: #fbf9f3;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+.advanced-module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.5rem;
+}
+.advanced-module {
+  border: 1px solid rgba(148, 139, 128, 0.3);
+  border-radius: 8px;
+  background: rgba(252, 250, 244, 0.56);
+  overflow: hidden;
+}
+.advanced-module-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.625rem 0.5rem;
+  cursor: pointer;
+  list-style: none;
+  transition: background 0.18s ease;
+}
+.advanced-module-summary::-webkit-details-marker { display: none; }
+.advanced-module-summary:hover { background: rgba(252, 250, 244, 0.82); }
+.advanced-module-summary:focus-visible {
+  outline: 2px solid rgba(109, 138, 119, 0.65);
+  outline-offset: -2px;
+}
+.advanced-module-number {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  border: 1px solid rgba(109, 138, 119, 0.38);
+  border-radius: 5px;
+  color: var(--color-pine-deep);
+  background: rgba(109, 138, 119, 0.08);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+.advanced-chevron {
+  margin-top: 5px;
+  color: var(--color-ink-faint);
+  transition: transform 0.2s ease, color 0.2s ease;
+}
+.advanced-module[open] .advanced-chevron { transform: rotate(90deg); color: var(--color-pine-deep); }
+.advanced-module-body {
+  padding: 0.125rem 0.625rem 0.75rem;
+  border-top: 1px solid rgba(148, 139, 128, 0.2);
+}
+.advanced-body-title {
+  margin: 0.625rem 0 0.3rem;
+  color: var(--color-pine-deep);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.advanced-outcomes {
+  margin: 0;
+  padding-left: 1rem;
+  list-style: disc;
+  color: var(--color-ink-soft);
+  font-size: 11px;
+  line-height: 1.75;
+}
+.advanced-outcomes li + li { margin-top: 0.125rem; }
+.advanced-outcomes li::marker { color: var(--color-pine); }
+.advanced-lesson-copy {
+  margin-top: 0.625rem;
+  color: var(--color-ink-soft);
+  font-size: 11px;
+  line-height: 1.85;
+}
+.advanced-lesson-copy p + p { margin-top: 0.5rem; }
+.advanced-code {
+  margin: 0.625rem 0 0;
+  padding: 0.625rem;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid rgba(148, 139, 128, 0.26);
+  border-radius: 6px;
+  background: rgba(232, 228, 216, 0.62);
+  color: #443e36;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+}
+.advanced-code:focus-visible { outline: 2px solid rgba(109, 138, 119, 0.6); outline-offset: 2px; }
+.advanced-practice {
+  margin-top: 0.625rem;
+  padding: 0.5rem 0.625rem;
+  border-left: 2px solid rgba(179, 112, 95, 0.55);
+  border-radius: 0 5px 5px 0;
+  background: rgba(179, 112, 95, 0.055);
+  color: var(--color-ink-soft);
+  font-size: 11px;
+  line-height: 1.8;
+}
+.advanced-practice .advanced-body-title { margin-top: 0; color: var(--color-cinnabar-deep); }
+.advanced-resources ul { margin: 0; padding: 0; list-style: none; }
+.advanced-resources li + li { margin-top: 0.125rem; }
+.advanced-resources a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+  padding: 0.25rem 0;
+  color: var(--color-pine-deep);
+  font-size: 10px;
+  line-height: 1.6;
+  text-decoration: underline;
+  text-decoration-color: rgba(92, 122, 103, 0.35);
+  text-underline-offset: 3px;
+}
+.advanced-resources a:hover { color: var(--color-ink); text-decoration-color: currentColor; }
+.advanced-resources a:focus-visible { outline: 2px solid rgba(109, 138, 119, 0.6); outline-offset: 2px; border-radius: 2px; }
+.advanced-source-note {
+  padding: 0 0.625rem 0.625rem;
+  color: var(--color-ink-faint);
+  font-size: 9px;
+  line-height: 1.6;
+  text-align: center;
+}
+
 /* 代码区外壳：仅纸白模式下套玻璃；夜黑模式不用 bg-card，天然排除 */
 .code-shell.bg-card {
   background: rgba(252, 250, 244, 0.55);
