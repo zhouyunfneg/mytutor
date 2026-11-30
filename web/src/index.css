@@ -376,6 +376,17 @@ input, select, textarea {
   text-align: center;
 }
 
+/* 练习选中态：颜色与边框同时变化，不能只靠轻微 hover。 */
+.practice-queue-item,
+.choice-option { transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease; }
+.practice-queue-item.is-active,
+.choice-option.is-selected {
+  background: rgba(109, 138, 119, 0.16);
+  border-color: var(--color-pine);
+  box-shadow: 0 0 0 2px rgba(109, 138, 119, 0.22);
+}
+.choice-option.is-selected { background: rgba(109, 138, 119, 0.2); }
+
 /* 代码区外壳：仅纸白模式下套玻璃；夜黑模式不用 bg-card，天然排除 */
 .code-shell.bg-card {
   background: rgba(252, 250, 244, 0.55);

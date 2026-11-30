@@ -15,12 +15,13 @@ import json
 import uuid
 from datetime import date, timedelta
 
-from . import curriculum, llm, packs, runner, teach
+from . import curriculum, llm, packs, practice_bank, runner, teach
 from .config import DATA_DIR
 
 PATH = DATA_DIR / "practice.json"
 INTERVALS = [1, 3, 7, 15, 30]  # 做对第 n 次后的间隔天数（封顶 30）
 BANK_CAP = 6
+SERVED_CAP = 120  # 每点只留最近 120 次出题记录，供跨天去重与最少服务优先
 
 
 def _k(pack_id: str, point_id: str) -> str:
@@ -76,10 +77,13 @@ def _migrate(st: dict) -> bool:
 def _load() -> dict:
     if PATH.exists():
         st = json.loads(PATH.read_text(encoding="utf-8"))
+        st.setdefault("served", {})
+        st.setdefault("generated_days", {})
         if _migrate(st):
             _save(st)
         return st
-    return {"bank": {}, "sched": {}, "wrong": [], "last": {}, "submitted": 0, "passed": 0}
+    return {"bank": {}, "sched": {}, "wrong": [], "last": {}, "served": {},
+            "generated_days": {}, "submitted": 0, "passed": 0}
 
 
 def _save(st: dict) -> None:
@@ -106,7 +110,8 @@ VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：
 只输出 JSON，格式：
 {{"task": "题面，中文，≤120字，说清要写什么代码", "starter": "给学习者的起始代码（可为空字符串）", "judge": {judge_schema}}}
 {judge_rules}
-题目只考当前这一个知识点，只用这个点教过的语法，绝不引入没学过的内容；5 分钟内能做完，不引入新知识点。"""
+题目只考当前这一个知识点，只用这个点教过的语法，绝不引入没学过的内容；5 分钟内能做完，不引入新知识点。
+避免同质化：换一个具体生活或工作场景，换数据与变量名；不要只替换数字。若已出过列表题，至少改变任务类型（补全、排错、预测结果、写小程序之一）。"""
 
 CAUSE_PROMPT = """学习者这道题做错了。用一句话点出他错在哪（错因，不是提示）。
 
@@ -128,7 +133,8 @@ CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断�
 只输出 JSON，格式：
 {{"task": "题干，中文，≤120字", "starter": "", "judge": {judge_schema}}}
 要求：只考这个点讲过的概念，绝不出现没学过的语法或 API；判断 2 选项、单选 3~4 选项；
-answer 为正确下标（从 0 开始）；干扰项用新手常见误解；每条选项≤40字；5 分钟内能做完。"""
+answer 为正确下标（从 0 开始）；干扰项用新手常见误解；每条选项≤40字；5 分钟内能做完。
+避免同质化：换场景、换问法，不要只替换题面里的名词；可交替使用单选、判断、找错、预测结果。"""
 
 
 def _public_pr(pr: dict) -> dict:
@@ -218,18 +224,58 @@ async def _generate(pack_id: str, point: dict, avoid: list[str]) -> dict:
 
 
 async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = False) -> dict:
+    """跨天优先没做过的题；同一天最多生成一次，生成失败回退已有题。
+
+    served 同时充当服务计数与当日去重表：优先取今天没出现过、累计服务最少的题。
+    旧缓存没有 served 记录，按“已服务过”处理，避免第一次升级后仍重复旧题。
+    """
     key = _k(pack_id, point["id"])
+    today = _iso(_today())
     bank = st["bank"].setdefault(key, [])
+    st.setdefault("served", {})
+    st.setdefault("generated_days", {})
+    history = st["served"].setdefault(key, [])
     last = st["last"].get(key)
-    # 普通进入/下一题只复用题库；只有显式换题或首次无题才允许调用 AI。
-    if force_new or not bank:
-        pr = await _generate(pack_id, point, [x["task"] for x in bank])
-        bank.append(pr)
-        st["bank"][key] = bank[-BANK_CAP:]
-    else:
-        fresh = [x for x in bank if x["id"] != last]
-        # 有两题就轮换；只有一题时原样复用，不再为了“凑另一题”阻塞用户。
-        pr = fresh[0] if fresh else bank[-1]
+    counts: dict[str, int] = {}
+    last_seen: dict[str, str] = {}
+    for item in history:
+        counts[item["id"]] = counts.get(item["id"], 0) + 1
+        last_seen[item["id"]] = item["date"]
+    # 静态精选优先于 AI；一旦选题就落进缓存，后续提交/hint 走同一查找。
+    by_id = {x["id"]: x for x in bank}
+    for pr in practice_bank.for_point(pack_id, point["id"]):
+        if pr["id"] not in by_id:
+            bank.append(pr)
+            by_id[pr["id"]] = pr
+    today_ids = {x["id"] for x in history if x["date"] == today}
+    available = [x for x in bank if x["id"] not in today_ids]
+
+    def rotate(candidates: list[dict]) -> dict:
+        # 最少服务 → 最久没出 → 非上一题；同日全出完才允许复用。
+        return min(candidates, key=lambda x: (
+            counts.get(x["id"], 0), last_seen.get(x["id"], ""), x["id"] == last,
+        ))
+
+    pr = None
+    generated_today = st["generated_days"].get(key) == today
+    should_generate = force_new or not bank
+    # 手里只剩昨天或更早出过的题，且题库未满：先补一道，不把旧题再端上来。
+    if not force_new and available and len(bank) < BANK_CAP and not generated_today:
+        should_generate = all(last_seen.get(x["id"], today) < today for x in available)
+    if should_generate:
+        try:
+            pr = await _generate(pack_id, point, [x["task"] for x in bank])
+            bank.append(pr)
+            st["bank"][key] = bank[-BANK_CAP:]
+            st["generated_days"][key] = today
+        except Exception as e:
+            if not bank:
+                raise
+            print(f"[practice] 补题失败，回退已有题: {type(e).__name__}: {e}")
+    if pr is None:
+        pr = rotate(available or bank)
+    history.append({"id": pr["id"], "date": today})
+    st["served"][key] = history[-SERVED_CAP:]
     st["last"][key] = pr["id"]
     return pr
 
@@ -310,14 +356,14 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
                 "pack_id": w["pack_id"], "cause": w.get("cause", ""), "count": w["count"]}
     if mode == "due":
         dues = due_list()
+        if pack_id:
+            dues = [d for d in dues if d["pack_id"] == pack_id]
         if point_id:
-            # 点号跨包重复：给了包名就一起过滤，别把别的语言的同号点当成这个点
-            same = [d for d in dues if d["point_id"] == point_id
-                    and (not pack_id or d["pack_id"] == pack_id)]
-            dues = same or dues
+            # 点号跨包重复：包与点必须同时匹配；当前点已完成就明确提示，不偷偷跳题。
+            dues = [d for d in dues if d["point_id"] == point_id]
         if not dues:
-            raise ValueError("今天没有到期的复习点")
-        pick = next((d for d in dues if d["point_id"] == point_id), dues[0]) if point_id else dues[0]
+            raise ValueError("这个知识点今天没有待复习任务")
+        pick = dues[0]
         pack_id, point_id = pick["pack_id"], pick["point_id"]
     if not pack_id or not point_id:
         raise ValueError("节点刷题需要 pack_id 与 point_id")
@@ -373,10 +419,12 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
         st["passed"] = st.get("passed", 0) + 1
         e = _sched_pass(st, pack_id, pr["point_id"])
         removed = False
-        if wrong_id:
-            n = len(st["wrong"])
-            st["wrong"] = [w for w in st["wrong"] if w["id"] != wrong_id]
-            removed = len(st["wrong"]) < n
+        # 同一道题可能既在待复习队列、也在错题本。无论从哪个入口做对，都消除对应错题。
+        n = len(st["wrong"])
+        st["wrong"] = [w for w in st["wrong"] if not (
+            w["problem_id"] == pr["id"] and w["pack_id"] == pack_id
+        )]
+        removed = len(st["wrong"]) < n
         _save(st)
         return {"pass": True, "hint": "", "output": output[:2000],
                 "sched": {"reps": e["reps"], "interval": e["interval"], "due": e["due"]},
@@ -445,10 +493,12 @@ def overview() -> dict:
             continue
         pts = teach.flatten(tree)
         learned = teach.progress(pid)["done"]
+        registered = [e for e in st["sched"].values() if e["pack_id"] == pid]
         packs_out.append({"id": pid, "name": meta["name"], "total": len(pts),
-                          "learned": len(learned),
+                          "learned": len(learned), "registered": len(registered),
                           "due": sum(1 for d in dues if d["pack_id"] == pid),
                           "wrong": sum(1 for w in st["wrong"] if w["pack_id"] == pid)})
     return {"due": dues, "due_count": len(dues), "wrong_count": len(st["wrong"]),
+            "review_total": len(st["sched"]),
             "submitted": st.get("submitted", 0), "passed": st.get("passed", 0),
             "packs": packs_out}
