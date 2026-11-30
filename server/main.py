@@ -401,6 +401,22 @@ async def practice_hint(body: PracticeHint):
         return _teach_err(e)
 
 
+class PracticeAsk(BaseModel):
+    pack_id: str
+    problem_id: str
+    question: str
+    code: str = ""
+    choice: int | None = None
+
+
+@app.post("/api/practice/ask")
+async def practice_ask(body: PracticeAsk):
+    try:
+        return await practice.ask(body.pack_id, body.problem_id, body.question, body.code, body.choice)
+    except Exception as e:
+        return _teach_err(e)
+
+
 @app.get("/api/practice/wrong")
 async def practice_wrong():
     return practice.wrong_list()

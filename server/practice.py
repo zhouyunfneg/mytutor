@@ -15,7 +15,7 @@ import json
 import uuid
 from datetime import date, timedelta
 
-from . import curriculum, llm, packs, practice_bank, runner, teach
+from . import curriculum, kb, llm, packs, practice_bank, runner, teach
 from .config import DATA_DIR
 
 PATH = DATA_DIR / "practice.json"
@@ -79,11 +79,12 @@ def _load() -> dict:
         st = json.loads(PATH.read_text(encoding="utf-8"))
         st.setdefault("served", {})
         st.setdefault("generated_days", {})
+        st.setdefault("qa", {})
         if _migrate(st):
             _save(st)
         return st
     return {"bank": {}, "sched": {}, "wrong": [], "last": {}, "served": {},
-            "generated_days": {}, "submitted": 0, "passed": 0}
+            "generated_days": {}, "qa": {}, "submitted": 0, "passed": 0}
 
 
 def _save(st: dict) -> None:
@@ -122,6 +123,22 @@ CAUSE_PROMPT = """学习者这道题做错了。用一句话点出他错在哪�
 {output}
 
 铁律：≤30 字，中文，只说错因（如"把 == 写成了 = "），不给答案代码，不写套话。"""
+
+PRACTICE_ASK_PROMPT = """当前微知识点：{title}
+目标：{goal}
+
+当前练习题：
+{task}
+
+学习者当前代码或所选内容：
+{attempt}
+
+这道题前面的问答：
+{history}
+
+学习者的问题：{question}
+
+像老师一样直接解答这个问题。"""
 
 # 概念点的变式练习同样走选择/判断（与教学循环同一规则），answer 只留服务端
 CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断题（变式：换场景或换问法）。
@@ -353,7 +370,8 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
               "task": w["task"], "starter": w.get("starter", ""), "judge": w["judge"]}
         point = teach.find_point(packs.load_tree(w["pack_id"]), w["point_id"])
         return {"mode": "wrong", "wrong_id": w["id"], "problem": _public_pr(pr), "point": point,
-                "pack_id": w["pack_id"], "cause": w.get("cause", ""), "count": w["count"]}
+                "pack_id": w["pack_id"], "cause": w.get("cause", ""), "count": w["count"],
+                "qa": st.get("qa", {}).get(pr["id"], [])}
     if mode == "due":
         dues = due_list()
         if pack_id:
@@ -377,7 +395,8 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
     _save(st)
     e = st["sched"].get(_k(pack_id, point_id))
     return {"mode": mode, "problem": _public_pr(pr), "point": point, "pack_id": pack_id,
-            "sched": {"reps": e["reps"], "interval": e["interval"], "due": e["due"]} if e else None}
+            "sched": {"reps": e["reps"], "interval": e["interval"], "due": e["due"]} if e else None,
+            "qa": st.get("qa", {}).get(pr["id"], [])}
 
 
 async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None = None,
@@ -481,6 +500,53 @@ async def hint(pack_id: str, problem_id: str, code: str, choice: int | None = No
         max_tokens=300,
     )
     return {"hint": txt.strip(), "output": output[:2000]}
+
+
+async def ask(pack_id: str, problem_id: str, question: str, code: str = "",
+              choice: int | None = None) -> dict:
+    """练习区问老师：只带题干与学习者输入，绝不把判题答案交给模型。"""
+    st = _load()
+    pr = _find_problem(st, pack_id, problem_id)
+    if not pr:
+        raise ValueError("题目不存在或已过期，请换一题")
+    q = question.strip()[:300]
+    if not q:
+        raise ValueError("请先写下想问的问题")
+    point = teach.find_point(packs.load_tree(pack_id), pr["point_id"]) or {}
+    judge = pr.get("judge", {})
+    attempt = code.strip()[:2000] or "（尚未填写）"
+    if judge.get("mode") == "choice":
+        opts = judge.get("options", [])
+        selected = opts[choice] if type(choice) is int and 0 <= choice < len(opts) else "（尚未选择）"
+        attempt = f"已选：{selected}"
+    previous = st.get("qa", {}).get(problem_id, [])[-4:]
+    history = "\n".join(f"学习者：{x['q']}\n老师：{x['a']}" for x in previous) or "（暂无）"
+    prompt = PRACTICE_ASK_PROMPT.format(
+        title=point.get("title", ""), goal=point.get("goal", ""), task=pr["task"],
+        attempt=attempt, history=history, question=q,
+    )
+    sources = []
+    try:
+        found = await kb.search(pack_id, f"{point.get('title', '')} {point.get('goal', '')} {q}", top_k=2)
+        sources = found.get("sources", [])[:2]
+    except Exception:
+        pass
+    context = "\n\n".join(
+        f"【{s.get('title', '官方资料')}】\n{s.get('text', '')}" for s in sources
+    )
+    answer = await llm.chat(
+        [{"role": "system", "content": teach.ASK_SYSTEM + teach.ASK_TASK_EXTRA},
+         {"role": "user", "content": prompt + ("\n\n官方资料摘录：\n" + context if context else "")}],
+        temperature=0.3,
+        max_tokens=400,
+    )
+    item = {"q": q, "a": answer.strip()}
+    qa = st.setdefault("qa", {}).setdefault(problem_id, [])
+    qa.append(item)
+    st["qa"][problem_id] = qa[-8:]
+    _save(st)
+    return {"ok": True, "answer": item["a"], "qa": st["qa"][problem_id],
+            "sources": sources}
 
 
 def overview() -> dict:

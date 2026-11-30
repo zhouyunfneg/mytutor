@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import CodePanel from '../components/CodePanel.jsx';
+import Rich from '../components/Rich.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { api } from '../api.js';
 import { StudyTimerBadge, useStudyTimer } from '../StudyTimer.jsx';
@@ -43,6 +44,13 @@ export default function Practice() {
   const [mirror, setMirror] = useState({ lang: 'python', code: '' });
   const [inject, setInject] = useState(null);
   const [picked, setPicked] = useState(null);
+  const [qa, setQa] = useState([]);
+  const [question, setQuestion] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [pendingQ, setPendingQ] = useState(null);
+  const [askErr, setAskErr] = useState(null);
+  const qaEndRef = useRef(null);
+  const questionRef = useRef(null);
   const isMobile = useIsMobile();
   const [mTab, setMTab] = useState('problem');
   const { reportContext } = useStudyTimer();
@@ -78,12 +86,43 @@ export default function Practice() {
     refreshWrong();
   }, [refreshOv, refreshWrong]);
 
+  useEffect(() => {
+    if (qa.length || pendingQ) qaEndRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [qa.length, pendingQ]);
+
+  const askTeacher = async () => {
+    const q = question.trim();
+    if (!q || asking || !cur) return;
+    setAsking(true);
+    setAskErr(null);
+    setPendingQ(q);
+    setQuestion('');
+    try {
+      const r = await api.post('/api/practice/ask', {
+        pack_id: cur.pack_id, problem_id: cur.problem.id, question: q,
+        code: isChoice ? '' : mirror.code, choice: isChoice ? picked : null,
+      });
+      if (r && r.ok === false) setAskErr(r.error);
+      else setQa(r.qa || (r.answer ? [{ q, a: r.answer }] : []));
+    } catch (e) {
+      setAskErr(String(e.message || e));
+      setQuestion(q);
+    } finally {
+      setAsking(false);
+      setPendingQ(null);
+    }
+  };
+
   const openProblem = (r) => {
     setCur(r);
     setVerdict(null);
     setHintOnly(null);
     setErr(null);
     setPicked(null);
+    setQa(r.qa || []);
+    setQuestion('');
+    setAskErr(null);
+    setPendingQ(null);
     setMTab('problem');
     if (r.problem?.starter) {
       setInject({ lang: LOCK_LANG[r.pack_id] || 'python', code: r.problem.starter, n: Date.now() });
@@ -179,7 +218,6 @@ export default function Practice() {
     <section key={p.id} className="border border-line rounded-xl bg-card/35 overflow-hidden">
       <div className="px-3 py-2 bg-paper-deep/60 border-b border-line/60 flex items-center gap-2">
         <span className="text-xs font-semibold text-ink flex-1">{p.name}</span>
-        <span className="text-[10px] text-ink-faint">待复习 {p.due} · 错题 {p.wrong}</span>
       </div>
       <div className="p-1.5 flex flex-col gap-1.5">
         {p.dueItems.map((d) => {
@@ -227,7 +265,7 @@ export default function Practice() {
     </section>
   ));
 
-  const problem = !cur ? (
+  const problemBody = !cur ? (
     <div className="flex-1 grid place-items-center">
       <div className="text-center max-w-sm">
         <div className="seal w-14 h-14 mx-auto flex items-center justify-center text-2xl font-bold mb-5">练</div>
@@ -320,11 +358,71 @@ export default function Practice() {
         </div>
       )}
       {err && <div className="text-xs text-cinnabar bg-cinnabar/5 border border-cinnabar/30 rounded-lg px-3 py-2 mb-3">{err}</div>}
+
+      {(qa.length > 0 || pendingQ) && (
+        <section className="border-t border-line/70 pt-4 mt-5" aria-label="问老师">
+          <div className="text-[11px] tracking-widest text-pine-deep mb-3">问老师 · 只讲思路，不直接给答案</div>
+          <div className="flex flex-col gap-4">
+            {qa.map((item, i) => (
+              <div key={`${item.q}-${i}`} className="flex flex-col gap-3">
+                <div className="self-end max-w-[88%] bg-paper-deep/70 border border-line/70 rounded-xl rounded-br-sm px-3.5 py-2 text-[13px] leading-6 text-ink whitespace-pre-wrap">{item.q}</div>
+                <div className="self-start max-w-[96%] flex flex-col gap-1.5">
+                  <span className="text-[11px] tracking-widest text-pine-deep">老师</span>
+                  <div className="bg-card/70 border border-line/70 rounded-xl rounded-bl-sm px-4 py-3 shadow-sm"><Rich text={item.a} /></div>
+                </div>
+              </div>
+            ))}
+            {pendingQ && (
+              <>
+                <div className="self-end max-w-[88%] bg-paper-deep/70 border border-line/70 rounded-xl rounded-br-sm px-3.5 py-2 text-[13px] leading-6 text-ink whitespace-pre-wrap">{pendingQ}</div>
+                <div className="self-start inline-flex items-center gap-2 text-[13px] text-ink-faint">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-pine animate-pulse" />
+                  老师思考中…
+                </div>
+              </>
+            )}
+            <div ref={qaEndRef} />
+          </div>
+        </section>
+      )}
       <p className="mt-auto pt-3 text-[11px] text-ink-faint leading-relaxed">
         {isChoice ? '选一个答案再提交；提示只指方向，不点明正确选项。'
           : isMobile ? '切到「代码区」写答案，可先「运行」自测再提交。提示只指方向，答案要自己改出来。'
             : '在右侧代码区写答案，可先「运行」自测再提交。提示只指方向，答案要自己改出来。'}
       </p>
+    </>
+  );
+
+  const teacherAsk = cur ? (
+    <form className="shrink-0 border-t border-line/70 bg-card/75 px-3 py-3" onSubmit={(e) => { e.preventDefault(); askTeacher(); }}>
+      {askErr && <div className="text-[11px] text-cinnabar mb-2">{askErr}</div>}
+      <div className="flex items-end gap-2">
+        <textarea
+          ref={questionRef}
+          rows={1}
+          className="field flex-1 min-w-0 resize-none text-[13px] leading-6 max-h-28 overflow-y-auto"
+          placeholder="这道题卡住了？问老师…"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              askTeacher();
+            }
+          }}
+        />
+        <button type="submit" className="btn-seal shrink-0 text-xs px-3.5 min-h-[38px]" disabled={!question.trim() || asking}>
+          {asking ? '解答中…' : '问老师'}
+        </button>
+      </div>
+      <p className="text-[10px] text-ink-faint mt-1.5">老师会结合本题解释概念和思路，不会替你写出答案。</p>
+    </form>
+  ) : null;
+
+  const problem = !cur ? problemBody : (
+    <>
+      <div className="practice-scroll flex-1 min-h-0 overflow-y-auto px-1 py-1">{problemBody}</div>
+      {teacherAsk}
     </>
   );
 
@@ -346,11 +444,11 @@ export default function Practice() {
               <div className="flex-1 min-w-0"><SegTabs tabs={[{ id: 'problem', label: '题目' }, { id: 'code', label: '代码区' }]} value={mTab} onChange={setMTab} /></div>
             </div>
             <div className="flex-1 min-h-0 relative">
-              <div className="absolute inset-0 p-3" style={{ visibility: mTab === 'problem' ? 'visible' : 'hidden' }}><div className="paper-card h-full p-4 flex flex-col overflow-y-auto">{problem}</div></div>
+              <div className="absolute inset-0 p-3" style={{ visibility: mTab === 'problem' ? 'visible' : 'hidden' }}><div className="paper-card h-full min-h-0 p-4 flex flex-col overflow-hidden">{problem}</div></div>
               <div className="absolute inset-0 p-3" style={{ visibility: mTab === 'code' ? 'visible' : 'hidden' }}>{codeEl}</div>
             </div>
           </div>
-        ) : <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-2">{queue}</div>}
+        ) : <div className="practice-scroll flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-2">{queue}</div>}
       </div>
     );
   }
@@ -362,9 +460,9 @@ export default function Practice() {
           <span className="text-ink-soft"><Pencil /></span><span className="font-display text-sm font-bold flex-1">练习</span><StudyTimerBadge />
         </div>
         <div className="shrink-0 px-4 pt-3 flex gap-1.5">{stats}</div>
-        <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-3 flex flex-col gap-2">{queue}</div>
+        <div className="practice-scroll flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-3 flex flex-col gap-2">{queue}</div>
       </div>
-      <div className="flex-1 min-w-0 paper-card p-5 flex flex-col fade-up overflow-y-auto" style={{ animationDelay: '0.06s' }}>{problem}</div>
+      <div className="flex-1 min-w-0 min-h-0 paper-card p-5 flex flex-col fade-up overflow-hidden" style={{ animationDelay: '0.06s' }}>{problem}</div>
       <div className="w-[44%] shrink-0 fade-up" style={{ animationDelay: '0.12s' }}>{codeEl}</div>
     </div>
   );

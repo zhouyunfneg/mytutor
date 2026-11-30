@@ -376,6 +376,15 @@ input, select, textarea {
   text-align: center;
 }
 
+/* 练习滚动层：明确收缩高度，避免嵌套 flex 把滚轮区域顶出视口。 */
+.practice-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
 /* 练习选中态：颜色与边框同时变化，不能只靠轻微 hover。 */
 .practice-queue-item,
 .choice-option { transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease; }
