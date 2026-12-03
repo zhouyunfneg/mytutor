@@ -53,6 +53,19 @@ function NoteEditor({ initial, packs, onSave, onCancel, busy, onPackChange }) {
   );
 }
 
+function Chevron({ open }) {
+  return (
+    <svg
+      className={`w-3.5 h-3.5 shrink-0 text-ink-faint transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export default function Notes() {
   const [notes, setNotes] = useState(null);
   const [packs, setPacks] = useState([]);
@@ -61,6 +74,8 @@ export default function Notes() {
   const [q, setQ] = useState('');
   const [editor, setEditor] = useState(null); // null | {id?} 新建或编辑
   const [editorPack, setEditorPack] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
+  const [openNotes, setOpenNotes] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const { reportContext } = useStudyTimer();
@@ -83,8 +98,6 @@ export default function Notes() {
     api.get('/api/packs').then(setPacks).catch(() => {});
   }, []);
 
-  const packName = (id) => packs.find((p) => p.id === id)?.name || id;
-
   const shown = useMemo(() => {
     if (!notes) return [];
     const ql = q.trim().toLowerCase();
@@ -93,6 +106,40 @@ export default function Notes() {
       (!fKind || n.kind === fKind) &&
       (!ql || (n.title + '\n' + n.content).toLowerCase().includes(ql)));
   }, [notes, fPack, fKind, q]);
+
+  // 按语言归组：语言顺序跟技能树一致，未关联语言的笔记收在最后。
+  const groups = useMemo(() => {
+    const byPack = new Map();
+    for (const n of shown) {
+      const key = n.pack_id || '';
+      if (!byPack.has(key)) byPack.set(key, []);
+      byPack.get(key).push(n);
+    }
+    const order = packs.map((p) => p.id);
+    const out = [];
+    for (const id of order) {
+      if (byPack.has(id)) {
+        out.push({ id, name: packs.find((p) => p.id === id)?.name || id, notes: byPack.get(id) });
+      }
+    }
+    if (byPack.has('')) out.push({ id: '', name: '未关联语言', notes: byPack.get('') });
+    for (const [id, items] of byPack) {
+      if (id && !order.includes(id)) out.push({ id, name: id, notes: items });
+    }
+    return out;
+  }, [shown, packs]);
+
+  const toggleGroup = (id) => setCollapsedGroups((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const toggleNote = (id) => setOpenNotes((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   const save = async (body) => {
     setBusy(true);
@@ -190,26 +237,65 @@ export default function Notes() {
           </div>
         ) : (
           <div className="flex flex-col gap-3 stagger">
-            {shown.map((n) => (
-              <div key={n.id} className="paper-card p-4">
-                <div className="flex items-baseline gap-2 flex-wrap mb-2">
-                  <h3 className="font-display text-base font-bold flex-1 min-w-0">{n.title}</h3>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${
-                    n.kind === 'auto' ? 'border-pine/40 text-pine bg-pine/5' : 'border-cinnabar/40 text-cinnabar bg-cinnabar/5'
-                  }`}>
-                    {n.kind === 'auto' ? 'AI 自动' : '我写的'}
-                  </span>
-                  {n.sub && <span className="text-[10px] text-ink-faint shrink-0">{SUB_LABEL[n.sub] || n.sub}</span>}
-                  {n.pack_id && <span className="text-[10px] font-mono text-ink-faint shrink-0">{packName(n.pack_id)}</span>}
-                  <span className="text-[10px] font-mono text-ink-faint shrink-0 ml-auto">{fmtDate(n.updated_at || n.created_at)}</span>
-                </div>
-                <Rich text={n.content} />
-                <div className="flex items-center gap-2 mt-3 pt-2 border-t border-line/60">
-                  <button className="btn-ghost px-3 py-1 text-[11px]" onClick={() => { setEditorPack(n.pack_id || ''); setEditor({ id: n.id }); }}>编辑</button>
-                  <button className="btn-ghost px-3 py-1 text-[11px] hover:!text-cinnabar" onClick={() => remove(n)}>删除</button>
-                </div>
-              </div>
-            ))}
+            {groups.map((g) => {
+              const groupOpen = !collapsedGroups.has(g.id);
+              const autoCountInGroup = g.notes.filter((n) => n.kind === 'auto').length;
+              return (
+                <section key={g.id || 'none'} className="paper-card overflow-hidden">
+                  <button
+                    type="button"
+                    className="w-full flex items-center gap-2 px-4 py-3 text-left hover:bg-paper-deep/30 transition-colors"
+                    aria-expanded={groupOpen}
+                    onClick={() => toggleGroup(g.id)}
+                  >
+                    <Chevron open={groupOpen} />
+                    <span className="font-display text-sm font-bold flex-1 min-w-0 truncate">{g.name}</span>
+                    <span className="text-[10px] font-mono text-ink-faint shrink-0">{g.notes.length} 则</span>
+                    <span className="hidden sm:inline text-[10px] text-ink-faint shrink-0">
+                      AI {autoCountInGroup} · 手写 {g.notes.length - autoCountInGroup}
+                    </span>
+                  </button>
+                  {groupOpen && (
+                    <div className="border-t border-line/60">
+                      {g.notes.map((n) => {
+                        const open = openNotes.has(n.id);
+                        return (
+                          <div key={n.id} className="border-b border-line/50 last:border-b-0">
+                            <button
+                              type="button"
+                              className="w-full flex items-center gap-2 px-4 py-2.5 text-left hover:bg-paper-deep/30 transition-colors"
+                              aria-expanded={open}
+                              onClick={() => toggleNote(n.id)}
+                            >
+                              <Chevron open={open} />
+                              <span className={`flex-1 min-w-0 text-[13px] truncate ${open ? 'font-semibold text-ink' : 'font-medium text-ink-soft'}`}>
+                                {n.title}
+                              </span>
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${
+                                n.kind === 'auto' ? 'border-pine/40 text-pine bg-pine/5' : 'border-cinnabar/40 text-cinnabar bg-cinnabar/5'
+                              }`}>
+                                {n.kind === 'auto' ? 'AI' : '手写'}
+                              </span>
+                              {n.sub && <span className="hidden sm:inline text-[10px] text-ink-faint shrink-0">{SUB_LABEL[n.sub] || n.sub}</span>}
+                              <span className="text-[10px] font-mono text-ink-faint shrink-0">{fmtDate(n.updated_at || n.created_at)}</span>
+                            </button>
+                            {open && (
+                              <div className="px-4 pb-3 pl-9 fade-up">
+                                <Rich text={n.content} />
+                                <div className="flex items-center gap-2 mt-3 pt-2 border-t border-line/60">
+                                  <button className="btn-ghost px-3 py-1 text-[11px]" onClick={() => { setEditorPack(n.pack_id || ''); setEditor({ id: n.id }); }}>编辑</button>
+                                  <button className="btn-ghost px-3 py-1 text-[11px] hover:!text-cinnabar" onClick={() => remove(n)}>删除</button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
           </div>
         )}
       </div>

@@ -215,7 +215,7 @@ export default function Practice() {
       学完知识点后会自动登记复习。第二天开始，按 1→3→7→15→30 天安排巩固。
     </p>
   ) : groups.map((p) => (
-    <section key={p.id} className="border border-line rounded-xl bg-card/35 overflow-hidden">
+    <section key={p.id} className="shrink-0 border border-line rounded-xl bg-card/35 overflow-hidden">
       <div className="px-3 py-2 bg-paper-deep/60 border-b border-line/60 flex items-center gap-2">
         <span className="text-xs font-semibold text-ink flex-1">{p.name}</span>
       </div>
@@ -339,9 +339,14 @@ export default function Practice() {
             第 {verdict.sched.reps} 次做对 · 下次复习 {verdict.sched.interval} 天后（{fmtDue(verdict.sched.due)}）
             {verdict.wrong_removed && <span className="text-pine ml-2">· 已从错题本消除</span>}
           </div>
-          <button className="btn-ink text-xs px-4 py-1.5 mt-2" disabled={busy === 'next'} onClick={() => next('point', { pack_id: cur.pack_id, point_id: cur.point.id })}>
-            {busy === 'next' ? '出题中…' : '再练一题 →'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 mt-2">
+            <button className="btn-ink text-xs px-4 py-1.5" disabled={busy === 'next'} onClick={() => next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })}>
+              {busy === 'next' ? '变形中…' : '再练一题 →'}
+            </button>
+            <button className="btn-ghost text-xs px-4 py-1.5 !border-pine/55 !text-pine-deep hover:!border-pine hover:!bg-pine/10 hover:!text-pine-deep" disabled={busy === 'next'} onClick={() => next('due', { pack_id: cur.pack_id })}>
+              {busy === 'next' ? '出题中…' : '下一题 →'}
+            </button>
+          </div>
         </div>
       )}
       {verdict && !verdict.pass && (
@@ -426,6 +431,14 @@ export default function Practice() {
     </>
   );
 
+  // 桌面题面不套内层滚动：长题面与问答直接拉高页面；左队列、代码区各自独立滚动。
+  const desktopProblem = !cur ? problemBody : (
+    <>
+      <div className="flex-1">{problemBody}</div>
+      {teacherAsk}
+    </>
+  );
+
   const codeEl = <CodePanel lockLang={lockLang} inject={inject} onCodeChange={(lang, code) => setMirror({ lang, code })} />;
 
   if (isMobile) {
@@ -454,16 +467,20 @@ export default function Practice() {
   }
 
   return (
-    <div className="flex h-full gap-4 p-4">
-      <div className="w-[300px] shrink-0 paper-card fade-up flex flex-col overflow-hidden">
-        <div className="shrink-0 flex items-center gap-2 px-4 pt-3.5 pb-2.5 border-b border-line/60">
-          <span className="text-ink-soft"><Pencil /></span><span className="font-display text-sm font-bold flex-1">练习</span><StudyTimerBadge />
+    <div className="practice-page h-full overflow-y-auto">
+      <div className="flex min-h-full items-stretch gap-4 p-4">
+        <div className="w-[300px] shrink-0 sticky top-4 self-start h-[calc(100vh-2rem)] paper-card fade-up flex flex-col overflow-hidden">
+          <div className="shrink-0 flex items-center gap-2 px-4 pt-3.5 pb-2.5 border-b border-line/60">
+            <span className="text-ink-soft"><Pencil /></span>
+            <span className="font-display text-sm font-bold flex-1">练习</span>
+            <StudyTimerBadge />
+          </div>
+          <div className="shrink-0 px-4 pt-3 flex gap-1.5">{stats}</div>
+          <div className="practice-scroll flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-3 flex flex-col gap-2">{queue}</div>
         </div>
-        <div className="shrink-0 px-4 pt-3 flex gap-1.5">{stats}</div>
-        <div className="practice-scroll flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-3 flex flex-col gap-2">{queue}</div>
+        <div className="flex-1 min-w-0 min-h-[calc(100vh-2rem)] paper-card p-5 flex flex-col fade-up" style={{ animationDelay: '0.06s' }}>{desktopProblem}</div>
+        <div className="w-[44%] shrink-0 sticky top-4 self-start h-[calc(100vh-2rem)] fade-up" style={{ animationDelay: '0.12s' }}>{codeEl}</div>
       </div>
-      <div className="flex-1 min-w-0 min-h-0 paper-card p-5 flex flex-col fade-up overflow-hidden" style={{ animationDelay: '0.06s' }}>{problem}</div>
-      <div className="w-[44%] shrink-0 fade-up" style={{ animationDelay: '0.12s' }}>{codeEl}</div>
     </div>
   );
 }

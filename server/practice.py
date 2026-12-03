@@ -105,7 +105,7 @@ VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：
 
 知识点：{title}
 目标：{goal}
-{avoid}
+{avoid}{base}
 判题方式：{judge_desc}
 
 只输出 JSON，格式：
@@ -145,7 +145,7 @@ CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断�
 
 知识点：{title}
 目标：{goal}
-{avoid}
+{avoid}{base}
 
 只输出 JSON，格式：
 {{"task": "题干，中文，≤120字", "starter": "", "judge": {judge_schema}}}
@@ -218,29 +218,41 @@ def due_list() -> list[dict]:
 
 
 # ── 题库 ──────────────────────────────────────────────────────────────
-async def _generate(pack_id: str, point: dict, avoid: list[str]) -> dict:
-    avoid_txt = ("已出过的题（不要重复）：\n" + "\n".join(f"- {t}" for t in avoid)) if avoid else ""
-    if curriculum.is_concept(pack_id, point["id"]):
-        pr = await teach._gen_choice(CHOICE_VARIANT_PROMPT.format(
-            title=point["title"], goal=point["goal"], avoid=avoid_txt,
-            judge_schema=teach.CHOICE_SCHEMA), temperature=0.7)
-    else:
-        desc, schema, _ = teach._judge_spec(pack_id)
-        raw = await llm.chat(
-            [{"role": "user", "content": VARIANT_PROMPT.format(
-                title=point["title"], goal=point["goal"], avoid=avoid_txt,
-                judge_desc=desc, judge_schema=schema, judge_rules=teach.judge_rules(pack_id))}],
-            temperature=0.7,
-            max_tokens=1500,
-        )
-        pr = teach._parse_json(raw)
-        if not pr.get("task") or not pr.get("judge"):
-            raise RuntimeError("练习题结果缺少 task/judge")
+async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str | None = None) -> dict:
+    seen = {t.strip() for t in avoid if t}
+    pr = None
+    for attempt in range(2):
+        avoid_txt = ("已出过的题（不要重复）：\n" + "\n".join(f"- {t}" for t in avoid)) if avoid else ""
+        base_txt = (f"\n这道题刚做对，请基于它做同考点变形，换数据、场景或问法，不要原样重复：\n- {variant_of}"
+                    if variant_of else "")
+        if attempt:
+            base_txt += "\n上一版题面与已有题完全相同，必须换数据、场景或问法，不能再一样。"
+        if curriculum.is_concept(pack_id, point["id"]):
+            pr = await teach._gen_choice(CHOICE_VARIANT_PROMPT.format(
+                title=point["title"], goal=point["goal"], avoid=avoid_txt, base=base_txt,
+                judge_schema=teach.CHOICE_SCHEMA), temperature=0.7)
+        else:
+            desc, schema, _ = teach._judge_spec(pack_id)
+            raw = await llm.chat(
+                [{"role": "user", "content": VARIANT_PROMPT.format(
+                    title=point["title"], goal=point["goal"], avoid=avoid_txt, base=base_txt,
+                    judge_desc=desc, judge_schema=schema, judge_rules=teach.judge_rules(pack_id))}],
+                temperature=0.7,
+                max_tokens=1500,
+            )
+            pr = teach._parse_json(raw)
+            if not pr.get("task") or not pr.get("judge"):
+                raise RuntimeError("练习题结果缺少 task/judge")
+        if (pr.get("task") or "").strip() not in seen:
+            break
+    if (pr.get("task") or "").strip() in seen:
+        raise RuntimeError("变形题题面与原题重复")
     return {"id": "pr" + uuid.uuid4().hex[:8], "pack_id": pack_id, "point_id": point["id"],
             "task": pr["task"], "starter": pr.get("starter", ""), "judge": pr["judge"]}
 
 
-async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = False) -> dict:
+async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = False,
+                       variant_of: str | None = None) -> dict:
     """跨天优先没做过的题；同一天最多生成一次，生成失败回退已有题。
 
     served 同时充当服务计数与当日去重表：优先取今天没出现过、累计服务最少的题。
@@ -281,7 +293,7 @@ async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = F
         should_generate = all(last_seen.get(x["id"], today) < today for x in available)
     if should_generate:
         try:
-            pr = await _generate(pack_id, point, [x["task"] for x in bank])
+            pr = await _generate(pack_id, point, [x["task"] for x in bank], variant_of=variant_of)
             bank.append(pr)
             st["bank"][key] = bank[-BANK_CAP:]
             st["generated_days"][key] = today
@@ -290,7 +302,14 @@ async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = F
                 raise
             print(f"[practice] 补题失败，回退已有题: {type(e).__name__}: {e}")
     if pr is None:
-        pr = rotate(available or bank)
+        pool = available or bank
+        if force_new:
+            # 强制新题时绝不静默把同一道端回来；没有不同题就明确报错。
+            pool = [x for x in pool if x["id"] != last and
+                    (not variant_of or x["task"].strip() != variant_of.strip())]
+            if not pool:
+                raise RuntimeError("新题生成失败，请稍后重试")
+        pr = rotate(pool)
     history.append({"id": pr["id"], "date": today})
     st["served"][key] = history[-SERVED_CAP:]
     st["last"][key] = pr["id"]
@@ -360,7 +379,8 @@ def wrong_remove(wrong_id: str) -> bool:
 
 # ── 动作 ──────────────────────────────────────────────────────────────
 async def next_problem(mode: str, pack_id: str | None = None, point_id: str | None = None,
-                       wrong_id: str | None = None, force_new: bool = False) -> dict:
+                       wrong_id: str | None = None, force_new: bool = False,
+                       variant_of: str | None = None) -> dict:
     st = _load()
     if mode == "wrong":
         w = next((x for x in st["wrong"] if x["id"] == wrong_id), None) if wrong_id else (st["wrong"] or [None])[0]
@@ -380,7 +400,11 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
             # 点号跨包重复：包与点必须同时匹配；当前点已完成就明确提示，不偷偷跳题。
             dues = [d for d in dues if d["point_id"] == point_id]
         if not dues:
-            raise ValueError("这个知识点今天没有待复习任务")
+            if point_id:
+                raise ValueError("这个知识点今天没有待复习任务")
+            if pack_id:
+                raise ValueError("这门语言今天没有待复习任务了")
+            raise ValueError("今天没有待复习任务了")
         pick = dues[0]
         pack_id, point_id = pick["pack_id"], pick["point_id"]
     if not pack_id or not point_id:
@@ -391,7 +415,7 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
     point = teach.find_point(tree, point_id)
     if not point:
         raise ValueError(f"技能树里没有点 {point_id}")
-    pr = await _pick_problem(st, pack_id, point, force_new=force_new)
+    pr = await _pick_problem(st, pack_id, point, force_new=force_new, variant_of=variant_of)
     _save(st)
     e = st["sched"].get(_k(pack_id, point_id))
     return {"mode": mode, "problem": _public_pr(pr), "point": point, "pack_id": pack_id,
@@ -419,10 +443,8 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
         code = opts[choice]  # 错题本里留"他选了什么"
     elif judge["mode"] == "sandbox":
         lang = teach._judge_spec(pack_id)[2]
-        full = teach._sandbox_full(code, judge.get("append", ""), lang)
-        r = await runner.run_code(full, lang, timeout=15)
-        output = r["output"]
-        passed = bool(r["ok"]) and "ALL_PASS" in output
+        passed, output = await teach.run_sandbox_check(
+            code, judge.get("append", ""), lang, timeout=15)
     else:
         raw = await llm.chat(
             [{"role": "user", "content": teach.AI_JUDGE_PROMPT.format(

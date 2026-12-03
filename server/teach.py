@@ -98,7 +98,8 @@ def _explain_system() -> str:
 # 判题规则按判题模式分开喂，绝不整包全给：
 # 曾把编译型"题面必须要求打印到 stdout"喂给 HTML 题，模型照搬要求学习者写 console.log（没学过的 JS）→ 超纲卡死。
 JUDGE_RULES_SANDBOX = """judge 要求（sandbox）：
-- append 是平台在学习者代码之后运行的判题代码。平台已把学习者代码打印到 stdout/console 的全部输出捕获为变量 _mt_out（字符串），也可直接引用学习者定义的变量。JavaScript/TypeScript 另已提供 _mt_lines（数组，输出按行拆好、去空白），直接用即可，不要再声明 _mt_out 或 _mt_lines。用断言检查行为（覆盖正常+一个边界），全部通过后最后一行 print("ALL_PASS")（JavaScript/TypeScript 用 console.log("ALL_PASS")）。不要替学习者实现功能；禁止读取或 exec 源文件、禁止重新运行学习者代码。判题失败时只输出简短失败标记（如 FAIL: 输出不符），绝不打印期望值、正确答案或断言内容——运行结果会回显给学习者。"""
+- append 是平台在学习者代码之后运行的判题代码。平台已把学习者代码打印到 stdout/console 的全部输出捕获为变量 _mt_out（字符串），也可直接引用学习者定义的变量。JavaScript/TypeScript 另已提供 _mt_lines（数组，输出按行拆好，保留 console.log 的实际显示值，NaN/Infinity 不会变成 null），直接用即可，不要再声明 _mt_out 或 _mt_lines。用断言检查行为（覆盖正常+一个边界），全部通过后最后一行 print("ALL_PASS")（JavaScript/TypeScript 用 console.log("ALL_PASS")）。不要替学习者实现功能；禁止读取或 exec 源文件、禁止重新运行学习者代码。判题失败时只输出简短失败标记（如 FAIL: 输出不符），绝不打印期望值、正确答案或断言内容——运行结果会回显给学习者。
+- 题面若要求输出指定原句，必须用引号把整句原样标出；append 里的期望字符串要与引号内逐字一致，不要把题面说明句末尾的句号/问号算进输出。"""
 JUDGE_RULES_COMPILED = """judge 要求（编译型 sandbox）：
 - 平台先单独运行学习者代码捕获输出，再把输出注入判题程序的 _mt_out 字符串；append 是判题语句序列（平台已包好 main 与常用导入/辅助函数），只能靠 _mt_out 判断（包含/相等/行数等），引用不到学习者的变量和函数。因此题面必须要求学习者把结果打印到 stdout。平台只运行单个源文件，不支持多文件编译/链接或手动编译步骤，题目必须能用一个源文件完成。append 最后一行输出 ALL_PASS：c 用 printf 或 puts，cpp 用 printf 或 std::cout，go 用 fmt.Println，rust 用 println!，csharp 用 Console.WriteLine。不要替学习者实现功能；禁止读取或 exec 源文件。判题失败时只输出简短失败标记（如 FAIL），绝不打印期望值或正确答案——运行结果会回显给学习者。"""
 JUDGE_RULES_AI = """judge 要求（ai，页面预览类）：
@@ -315,11 +316,13 @@ def _choice_options_text(judge: dict) -> str:
     return "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(judge["options"]))
 
 
-def _sandbox_full(code: str, append: str, lang: str) -> str:
+def _sandbox_full(code: str, append: str, lang: str, *, tolerant: bool = False) -> str:
     """平台统一判题底座：先捕获学习者输出为 _mt_out，再跑 append。
 
     不靠模型自觉——曾实测模型生成"重新 exec 源文件"的判题代码，
     会把自己也再执行一遍导致无限递归。底座直接提供输出变量杜绝这类写法。
+    tolerant 只用于 JS/TS 的二次判定：忽略行尾空白与句末标点，避免
+    题面里的说明句号被当成输出内容，让正确代码因一个句号判错。
     """
     if lang == "python":
         return (
@@ -335,15 +338,47 @@ def _sandbox_full(code: str, append: str, lang: str) -> str:
     # append 包进独立块级作用域：实测模型会自己写 const _mt_lines = _mt_out.split(...)，
     # 与底座的同名 const 撞成 SyntaxError（任何答案都判错，提示还反过来怪学习者）。
     # 块内仍可读到外层 _mt_out / _mt_lines 与学习者定义的变量，重声明则只遮蔽不报错。
+    # 非字符串值按 console.log 的显示语义转成文本：String(NaN) 是 "NaN"，
+    # 不能走 JSON.stringify，否则 NaN / Infinity 都会变成 "null"，数值题全判错。
+    trim_line = (
+        "const _mt_line = (s) => s.replace(/[\\s。．.！？!?]+$/, '');\n"
+        "const _mt_lines = _mt_captured.map(_mt_line);\n"
+        if tolerant else
+        "const _mt_lines = _mt_captured;\n"
+    )
     return (
-        "const _mt_lines = [];\n"
+        "const _mt_captured = [];\n"
         "const _mt_origLog = console.log;\n"
-        "console.log = (..._mt_a) => { _mt_lines.push(_mt_a.map(v => typeof v === 'string' ? v : JSON.stringify(v)).join(' ')); };\n"
+        "const _mt_fmt = (v) => {\n"
+        "  if (typeof v === 'string') return v;\n"
+        "  if (v === null || v === undefined) return String(v);\n"
+        "  if (typeof v === 'number' || typeof v === 'bigint' || typeof v === 'boolean') return String(v);\n"
+        "  try { return JSON.stringify(v); } catch (_) { return String(v); }\n"
+        "};\n"
+        "console.log = (..._mt_a) => { _mt_captured.push(_mt_a.map(_mt_fmt).join(' ')); };\n"
         + code + "\n"
         "console.log = _mt_origLog;\n"
+        + trim_line +
         "const _mt_out = _mt_lines.join('\\n');\n"
         "{\n" + append + "\n}\n"
     )
+
+
+async def run_sandbox_check(code: str, append: str, lang: str, *, timeout: int = 15) -> tuple[bool, str]:
+    """跑判题；JS/TS 严格比对失败后再跑一次忽略句末标点的宽松比对。
+
+    严格结果优先；宽松只用来消除题面句号造成的误判，不会放过真正的逻辑错误。
+    """
+    r = await runner.run_code(_sandbox_full(code, append, lang), lang, timeout=timeout)
+    output = r["output"]
+    if bool(r["ok"]) and "ALL_PASS" in output:
+        return True, output
+    if not r["ok"] or lang not in ("javascript", "typescript"):
+        return False, output
+    r2 = await runner.run_code(_sandbox_full(code, append, lang, tolerant=True), lang, timeout=timeout)
+    if bool(r2["ok"]) and "ALL_PASS" in r2["output"]:
+        return True, r2["output"]
+    return False, output
 
 
 def _compiled_judge_source(lang: str, output: str, append: str) -> str:
@@ -642,10 +677,7 @@ async def submit(pack_id: str, code: str, choice: int | None = None) -> dict:
                 # 学习者代码编译/运行就失败，没必要再编译判题程序
                 passed = False
         else:
-            full = _sandbox_full(code, judge.get("append", ""), lang)
-            r = await runner.run_code(full, lang, timeout=15)
-            output = r["output"]
-            passed = bool(r["ok"]) and "ALL_PASS" in output
+            passed, output = await run_sandbox_check(code, judge.get("append", ""), lang, timeout=15)
     else:
         raw = await llm.chat(
             [{"role": "user", "content": AI_JUDGE_PROMPT.format(

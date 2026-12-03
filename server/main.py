@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import activity, auth, config, kb, llm, notes, packs, practice, runner, teach
 
-app = FastAPI(title="MyTutor", version="0.8.5")
+app = FastAPI(title="MyTutor", version="0.8.8")
 
 app.add_middleware(
     CORSMiddleware,
@@ -245,7 +245,11 @@ async def del_note(note_id: str):
 
 # ── 微知识点教学循环 ──────────────────────────────────────────────────
 def _teach_err(e: Exception):
-    return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    # 业务校验/可预期失败直接给白话；只有意外异常才带类型名，避免界面出现 ValueError: 这类技术前缀。
+    msg = str(e) or type(e).__name__
+    if isinstance(e, (ValueError, RuntimeError)):
+        return {"ok": False, "error": msg}
+    return {"ok": False, "error": f"{type(e).__name__}: {msg}"}
 
 
 @app.get("/api/teach/{pack_id}")
@@ -358,14 +362,15 @@ class PracticeNext(BaseModel):
     pack_id: str | None = None
     point_id: str | None = None
     wrong_id: str | None = None
-    force_new: bool = False  # 仅显式「换一题」为 true；普通取题复用题库
+    force_new: bool = False  # 仅显式「换一题 / 再练一题」为 true；普通取题复用题库
+    variant_of: str | None = None  # 「再练一题」传入刚做对的题面，生成同考点变形题
 
 
 @app.post("/api/practice/next")
 async def practice_next(body: PracticeNext):
     try:
         return await practice.next_problem(body.mode, body.pack_id, body.point_id, body.wrong_id,
-                                           force_new=body.force_new)
+                                           force_new=body.force_new, variant_of=body.variant_of)
     except Exception as e:
         return _teach_err(e)
 
