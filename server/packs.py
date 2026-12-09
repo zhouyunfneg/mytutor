@@ -53,8 +53,42 @@ PACKS: dict[str, dict[str, Any]] = {
     "c": {
         "name": "C",
         "runtime": "c",
+        # 2026-12-10 精编 C 课程配套：微软 C 语言参考的根页只覆盖 29 篇总览，
+        # 指针/数组/结构体/枚举/typedef/存储类等页没抓到。这里按 depth=0 精确补
+        # 13 个语言页、3 个预处理指令页与 12 个 CRT 函数页，全部微软官方文档。
+        # **不再抓网道**：其站点走 Cloudflare，服务器实测 robots.txt 间歇性拉取失败
+        # 会导致安装中断；且 memory 章把全局变量误说成堆内存（事实错误）。
+        # 网道只作为课程知识点划分的溯源（见 curriculum._SOURCES），不进文档库。
         "sources": [
             {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/", "depth": 2, "pages": 30},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/pointer-declarations", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/array-declarations", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/structure-declarations", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/union-declarations", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/c-enumeration-declarations", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/typedef-declarations", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/c-storage-classes", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/type-conversions-c", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/type-cast-conversions", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/c-operators", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/precedence-and-order-of-evaluation", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/initialization", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-language/storage-of-basic-types", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/preprocessor/hash-define-directive-c-cpp", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/preprocessor/hash-include-directive-c-cpp", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/preprocessor/hash-ifdef-and-hash-ifndef-directives-c-cpp", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/malloc", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/free", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/calloc", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/realloc", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/fopen-wfopen", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/fread", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/fwrite", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/fprintf-fprintf-l-fwprintf-fwprintf-l", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/fgets-fgetws", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/strlen-wcslen-mbslen-mbslen-l-mbstrlen-mbstrlen-l", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/strcmp-wcscmp-mbscmp", "depth": 0, "pages": 1},
+            {"url": "https://learn.microsoft.com/zh-cn/cpp/c-runtime-library/reference/strcpy-s-wcscpy-s-mbscpy-s", "depth": 0, "pages": 1},
         ],
     },
     "cpp": {
