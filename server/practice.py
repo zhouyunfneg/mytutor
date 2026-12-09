@@ -3,8 +3,11 @@
 复用教学循环的判题底座与防灌输锁：判题只给提示不给答案；题只考单点。
 - 题库：按点缓存 LLM 变式题（bank）；普通取题只复用缓存，显式「换一题」才生成新题（每点上限 6 道）。
 - 错题本：判错入本（题面/当时代码/提示/一句错因），重练做对自动消除，可手动移除。
-- 间隔复习：简化 SM-2，做对间隔 1→3→7→15→30 天封顶，做错归 1 天；
-  教学循环学完一个点自动登记（teach.advance 里 lazy import 调用 seed）。
+- 两种练习节奏（在「我的」页切换，默认 weekly）：
+  · weekly 每周综合练习：每周最多 12 道，一题一个点；本周新学的点优先，不足再补最久没综合复习的旧点；
+    上周做错的点下周必现；做错照样进错题本。不动每日排期，切回 daily 时原进度还在。
+  · daily 每日间隔复习：简化 SM-2，做对间隔 1→3→7→15→30 天封顶，做错归 1 天；
+    教学循环学完一个点自动登记（teach.advance 里 lazy import 调用 seed）。
 存储：data/practice.json 单文件，单用户无并发负担，不加依赖。
 题库/排期/上次出题按「包:点」复合键存（各包点号同一套编号，裸点号会跨包串题）；
 旧版裸点号数据在 _load 时按条目 pack_id 自动归位，复习进度与错题本不丢。
@@ -15,13 +18,15 @@ import json
 import uuid
 from datetime import date, timedelta
 
-from . import curriculum, kb, llm, packs, practice_bank, runner, teach
+from . import config, curriculum, kb, llm, packs, practice_bank, runner, teach
 from .config import DATA_DIR
 
 PATH = DATA_DIR / "practice.json"
 INTERVALS = [1, 3, 7, 15, 30]  # 做对第 n 次后的间隔天数（封顶 30）
 BANK_CAP = 6
 SERVED_CAP = 120  # 每点只留最近 120 次出题记录，供跨天去重与最少服务优先
+WEEKLY_SIZE = 12  # 每周综合练习题量（一题一个点）
+MODES = ("weekly", "daily")  # weekly=每周综合练习（默认）| daily=每日间隔复习
 
 
 def _k(pack_id: str, point_id: str) -> str:
@@ -177,6 +182,7 @@ def seed(pack_id: str, point_id: str) -> None:
         st["sched"][key] = {
             "pack_id": pack_id, "point_id": point_id,
             "reps": 0, "interval": 1, "due": _iso(_today() + timedelta(days=1)),
+            "learned": _iso(_today()),  # 学完那天，供每周综合练习排「本周新学」
         }
         _save(st)
 
@@ -215,6 +221,158 @@ def due_list() -> list[dict]:
                         "overdue": (_today() - date.fromisoformat(e["due"])).days})
     out.sort(key=lambda x: (x["due"], x["point_id"]))
     return out
+
+
+# ── 练习节奏 ──────────────────────────────────────────────────────────
+def mode() -> str:
+    """当前练习节奏：weekly（每周综合练习，默认）| daily（每日间隔复习）。"""
+    m = (config.load_settings().get("practice") or {}).get("mode", "weekly")
+    return m if m in MODES else "weekly"
+
+
+def set_mode(m: str) -> str:
+    if m not in MODES:
+        raise ValueError("练习节奏只能是 weekly（每周综合练习）或 daily（每日复习）")
+    config.save_settings({"practice": {"mode": m}})
+    return m
+
+
+# ── 每周综合练习 ──────────────────────────────────────────────────────
+def _week_key(d: date) -> str:
+    y, w, _ = d.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def _week_bounds(d: date) -> tuple[date, date]:
+    monday = d - timedelta(days=d.weekday())
+    return monday, monday + timedelta(days=6)
+
+
+def _points_index() -> dict[str, dict[str, dict]]:
+    """包 → {点号: 点}，一次读盘，供周练习选题与列表渲染。"""
+    idx: dict[str, dict[str, dict]] = {}
+    for pid in packs.PACKS:
+        tree = packs.load_tree(pid)
+        if tree:
+            idx[pid] = {p["id"]: p for p in teach.flatten(tree)}
+    return idx
+
+
+def _learned_dates() -> dict[str, str]:
+    """每个点学完的日期（包:点 → YYYY-MM-DD），读会话归档；没有归档的旧点查不到。"""
+    out: dict[str, str] = {}
+    for pid in packs.PACKS:
+        s = teach.load_session(pid)
+        if not s:
+            continue
+        for point_id, arch in (s.get("completed") or {}).items():
+            ts = (arch or {}).get("completed_at")
+            if ts:
+                out[_k(pid, point_id)] = str(ts)[:10]
+    return out
+
+
+def _weekly_plan(st: dict) -> dict:
+    """本周综合练习计划：按自然周（周一至周日）建一份，题目在开始做题时才派。
+
+    不预先占满 12 个名额：一周里后学的新点也能排进来。
+    """
+    today = _today()
+    wk = _week_key(today)
+    plans = st.setdefault("weekly", {})
+    plan = plans.get(wk)
+    if not plan:
+        monday, sunday = _week_bounds(today)
+        plan = {"week": wk, "start": _iso(monday), "end": _iso(sunday),
+                "capacity": WEEKLY_SIZE, "items": []}
+        plans[wk] = plan
+        for old in sorted(plans.keys())[:-2]:  # 只留本周与上周（上周错题要接着排）
+            plans.pop(old, None)
+    plan.setdefault("capacity", WEEKLY_SIZE)
+    plan.setdefault("items", [])
+    return plan
+
+
+def _weekly_failed_keys(st: dict) -> set[str]:
+    out: set[str] = set()
+    for plan in st.get("weekly", {}).values():
+        for item in plan.get("items", []):
+            if item.get("result") == "fail":
+                out.add(_k(item["pack_id"], item["point_id"]))
+    return out
+
+
+def _weekly_candidates(st: dict, plan: dict, idx: dict[str, dict[str, dict]]) -> list[dict]:
+    """本周还没派的点，按优先级排好：
+    1) 以前周综合练习做错的点（下周必现）；
+    2) 本周新学完的点（新的在前）；
+    3) 其余旧点（最久没综合复习的在前，其次到期日早的在前）。
+    """
+    taken = {_k(i["pack_id"], i["point_id"]) for i in plan["items"]}
+    learned = _learned_dates()
+    failed = _weekly_failed_keys(st)
+    entries = []
+    for key, e in st["sched"].items():
+        if key in taken:
+            continue
+        if e["point_id"] not in idx.get(e["pack_id"], {}):
+            continue  # 语言包卸载或技能树重生成后这个点已不存在
+        entries.append(e)
+
+    def key_of(e: dict) -> str:
+        return _k(e["pack_id"], e["point_id"])
+
+    def learned_on(e: dict) -> str:
+        return learned.get(key_of(e)) or e.get("learned") or ""
+
+    fresh_keys = {key_of(e) for e in entries if plan["start"] <= learned_on(e) <= plan["end"]}
+    retry_keys = {key_of(e) for e in entries if key_of(e) in failed and key_of(e) not in fresh_keys}
+    fresh = [e for e in entries if key_of(e) in fresh_keys]
+    retry = [e for e in entries if key_of(e) in retry_keys]
+    rest = [e for e in entries if key_of(e) not in fresh_keys and key_of(e) not in retry_keys]
+    fresh.sort(key=lambda e: (learned_on(e), e["point_id"]), reverse=True)
+    old_key = lambda e: (e.get("wlast", ""), e.get("due", ""), e["point_id"])  # noqa: E731
+    retry.sort(key=old_key)
+    rest.sort(key=old_key)
+    return retry + fresh + rest
+
+
+def _weekly_assign(st: dict, plan: dict, idx: dict[str, dict[str, dict]]) -> dict | None:
+    """本周再派一道：还有名额且还有可派的点才派。"""
+    if len(plan["items"]) >= plan["capacity"]:
+        return None
+    cands = _weekly_candidates(st, plan, idx)
+    if not cands:
+        return None
+    e = cands[0]
+    p = idx[e["pack_id"]][e["point_id"]]
+    item = {"pack_id": e["pack_id"], "point_id": e["point_id"],
+            "title": p["title"], "goal": p["goal"],
+            "pack_name": packs.PACKS.get(e["pack_id"], {}).get("name", e["pack_id"]),
+            "problem_id": None, "done": False, "result": None, "date": None}
+    plan["items"].append(item)
+    return item
+
+
+def _weekly_info(plan: dict) -> dict:
+    items = plan["items"]
+    return {"week": plan["week"], "start": plan["start"], "end": plan["end"],
+            "capacity": plan["capacity"], "assigned": len(items),
+            "done": sum(1 for i in items if i.get("done")),
+            "items": items}
+
+
+def _touch_wlast(st: dict, pack_id: str, point_id: str) -> None:
+    e = st["sched"].get(_k(pack_id, point_id))
+    if e is not None:
+        e["wlast"] = _iso(_today())
+
+
+def _sched_view(st: dict, pack_id: str, point_id: str) -> dict | None:
+    e = st["sched"].get(_k(pack_id, point_id))
+    if not e:
+        return None
+    return {"reps": e.get("reps", 0), "interval": e.get("interval", 1), "due": e.get("due")}
 
 
 # ── 题库 ──────────────────────────────────────────────────────────────
@@ -407,6 +565,27 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
             raise ValueError("今天没有待复习任务了")
         pick = dues[0]
         pack_id, point_id = pick["pack_id"], pick["point_id"]
+    plan = None
+    weekly_item = None
+    if mode == "weekly":
+        plan = _weekly_plan(st)
+        idx = _points_index()
+        if point_id or pack_id:
+            if not (point_id and pack_id):
+                raise ValueError("周练习需要同时给出语言包与知识点")
+            weekly_item = next((i for i in plan["items"]
+                                if i["pack_id"] == pack_id and i["point_id"] == point_id), None)
+            if weekly_item is None:
+                raise ValueError("这个知识点不在本周综合练习里")
+        else:
+            # 先续做已派但没做完的；都做完了再派新的。
+            weekly_item = next((i for i in plan["items"] if not i.get("done")), None)
+            if weekly_item is None:
+                weekly_item = _weekly_assign(st, plan, idx)
+            if weekly_item is None:
+                raise ValueError("本周综合练习已经全部做完，下周再来" if plan["items"]
+                                 else "还没有学完的知识点，先去学习页学一个点")
+        pack_id, point_id = weekly_item["pack_id"], weekly_item["point_id"]
     if not pack_id or not point_id:
         raise ValueError("节点刷题需要 pack_id 与 point_id")
     tree = packs.load_tree(pack_id)
@@ -416,15 +595,21 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
     if not point:
         raise ValueError(f"技能树里没有点 {point_id}")
     pr = await _pick_problem(st, pack_id, point, force_new=force_new, variant_of=variant_of)
+    if weekly_item is not None:
+        weekly_item["problem_id"] = pr["id"]
     _save(st)
-    e = st["sched"].get(_k(pack_id, point_id))
-    return {"mode": mode, "problem": _public_pr(pr), "point": point, "pack_id": pack_id,
-            "sched": {"reps": e["reps"], "interval": e["interval"], "due": e["due"]} if e else None,
-            "qa": st.get("qa", {}).get(pr["id"], [])}
+    out = {"mode": mode, "problem": _public_pr(pr), "point": point, "pack_id": pack_id,
+           "sched": _sched_view(st, pack_id, point_id),
+           "qa": st.get("qa", {}).get(pr["id"], [])}
+    if plan is not None:
+        out["weekly"] = {**_weekly_info(plan),
+                         "index": plan["items"].index(weekly_item) + 1,
+                         "item_done": bool(weekly_item.get("done"))}
+    return out
 
 
 async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None = None,
-                 choice: int | None = None) -> dict:
+                 choice: int | None = None, mode: str | None = None) -> dict:
     st = _load()
     pr = _find_problem(st, pack_id, problem_id)
     if not pr:
@@ -456,10 +641,20 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
         passed = bool(verdict.get("pass"))
         output = verdict.get("hint", "")
     st["submitted"] = st.get("submitted", 0) + 1
+    plan = None
+    weekly_item = None
+    if mode == "weekly":
+        plan = _weekly_plan(st)
+        weekly_item = next((i for i in plan["items"]
+                            if i["pack_id"] == pack_id and i["point_id"] == pr["point_id"]), None)
     if passed:
         st["passed"] = st.get("passed", 0) + 1
-        e = _sched_pass(st, pack_id, pr["point_id"])
-        removed = False
+        if weekly_item is not None:
+            # 周练习只记本周进度与「上次综合复习日」，不动每日排期：切回每日模式原进度还在。
+            weekly_item.update({"done": True, "result": "pass", "date": _iso(_today())})
+            _touch_wlast(st, pack_id, pr["point_id"])
+        else:
+            _sched_pass(st, pack_id, pr["point_id"])
         # 同一道题可能既在待复习队列、也在错题本。无论从哪个入口做对，都消除对应错题。
         n = len(st["wrong"])
         st["wrong"] = [w for w in st["wrong"] if not (
@@ -467,9 +662,12 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
         )]
         removed = len(st["wrong"]) < n
         _save(st)
-        return {"pass": True, "hint": "", "output": output[:2000],
-                "sched": {"reps": e["reps"], "interval": e["interval"], "due": e["due"]},
-                "wrong_removed": removed}
+        out = {"pass": True, "hint": "", "output": output[:2000],
+               "sched": _sched_view(st, pack_id, pr["point_id"]),
+               "wrong_removed": removed}
+        if plan is not None:
+            out["weekly"] = _weekly_info(plan)
+        return out
     if judge["mode"] == "choice":
         hint = (await llm.chat(
             [{"role": "user", "content": teach.CHOICE_HINT_PROMPT.format(
@@ -488,11 +686,19 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
     w = _wrong_upsert(st, pack_id, point, pr, code, hint, output)
     if not w["cause"]:
         w["cause"] = await _cause(pr["task"], code, output)
-    e = _sched_fail(st, pack_id, pr["point_id"])
+    if weekly_item is not None:
+        # 做错也记本周已练（不卡在一道题上）：错题进错题本，下周综合练习必现。
+        weekly_item.update({"done": True, "result": "fail", "date": _iso(_today())})
+        _touch_wlast(st, pack_id, pr["point_id"])
+    else:
+        _sched_fail(st, pack_id, pr["point_id"])
     _save(st)
-    return {"pass": False, "hint": hint, "output": output[:2000], "wrong_id": w["id"],
-            "cause": w["cause"], "count": w["count"],
-            "sched": {"reps": e["reps"], "interval": e["interval"], "due": e["due"]}}
+    out = {"pass": False, "hint": hint, "output": output[:2000], "wrong_id": w["id"],
+           "cause": w["cause"], "count": w["count"],
+           "sched": _sched_view(st, pack_id, pr["point_id"])}
+    if plan is not None:
+        out["weekly"] = _weekly_info(plan)
+    return out
 
 
 async def hint(pack_id: str, problem_id: str, code: str, choice: int | None = None) -> dict:
@@ -574,6 +780,7 @@ async def ask(pack_id: str, problem_id: str, question: str, code: str = "",
 def overview() -> dict:
     st = _load()
     dues = due_list()
+    idx = _points_index()
     packs_out = []
     for pid, meta in packs.PACKS.items():
         tree = packs.load_tree(pid)
@@ -586,7 +793,15 @@ def overview() -> dict:
                           "learned": len(learned), "registered": len(registered),
                           "due": sum(1 for d in dues if d["pack_id"] == pid),
                           "wrong": sum(1 for w in st["wrong"] if w["pack_id"] == pid)})
+    plan = _weekly_plan(st)
+    weekly = _weekly_info(plan)
+    # 还有名额、也还有可派的点，才算「本周还能继续做」；一个点都没学完时不算完成。
+    weekly["can_assign"] = (len(plan["items"]) < plan["capacity"]
+                            and bool(_weekly_candidates(st, plan, idx)))
+    weekly["empty"] = not st["sched"]
+    weekly["complete"] = (not any(not i.get("done") for i in plan["items"])
+                          and not weekly["can_assign"] and not weekly["empty"])
     return {"due": dues, "due_count": len(dues), "wrong_count": len(st["wrong"]),
             "review_total": len(st["sched"]),
             "submitted": st.get("submitted", 0), "passed": st.get("passed", 0),
-            "packs": packs_out}
+            "packs": packs_out, "mode": mode(), "weekly": weekly}

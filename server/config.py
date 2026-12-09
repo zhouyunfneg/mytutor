@@ -30,6 +30,9 @@ DEFAULTS: dict[str, Any] = {
         "style": "guide",  # guide=先引导后答案 | direct=直接讲清楚
         "max_example_lines": 15,  # 反灌输锁=最小知识点范围（见 teach._explain_system），不再限正文字数
     },
+    "practice": {
+        "mode": "weekly",  # weekly=每周综合练习（默认，12 道/周）| daily=每日间隔复习
+    },
 }
 
 

@@ -153,6 +153,7 @@ export default function Practice() {
         code: cur.problem.judge?.mode === 'choice' ? '' : mirror.code,
         choice: cur.problem.judge?.mode === 'choice' ? picked : null,
         wrong_id: cur.wrong_id || null,
+        mode: cur.mode || null,
       });
       if (r && r.ok === false) setErr(r.error);
       else {
@@ -197,30 +198,106 @@ export default function Practice() {
   const isChoice = cur?.problem?.judge?.mode === 'choice';
   const packName = (id) => ov?.packs?.find((p) => p.id === id)?.name || id;
 
-  const stats = (
+  const weeklyMode = ov?.mode === 'weekly';
+  const weekly = ov?.weekly;
+  const weeklyItems = weekly?.items || [];
+  const weeklyLeft = Math.max(0, (weekly?.capacity ?? 12) - (weekly?.assigned ?? 0));
+
+  const stats = weeklyMode ? (
+    <>
+      <Stat n={weekly ? `${weekly.done}/${weekly.capacity}` : '…'} label="本周综合练习" tone="text-pine" />
+      <Stat n={ov?.wrong_count ?? '…'} label="错题本" tone={ov?.wrong_count > 0 ? 'text-cinnabar' : undefined} />
+    </>
+  ) : (
     <>
       <Stat n={ov?.due_count ?? '…'} label="待复习" tone={ov?.due_count > 0 ? 'text-cinnabar' : undefined} />
       <Stat n={ov?.review_total ?? '…'} label="总复习数量" tone="text-pine" />
     </>
   );
 
+  const wrongBlock = (p) => p.wrongItems.map((w) => {
+    const active = cur?.wrong_id === w.id;
+    return (
+      <div key={w.id} className={`border rounded-lg px-3 py-2.5 transition-all ${active
+        ? 'border-cinnabar bg-cinnabar/10 ring-2 ring-cinnabar/20'
+        : 'border-cinnabar/25 bg-cinnabar/5 hover:border-cinnabar/60'}`}>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-xs font-medium truncate text-ink">{w.title}</span>
+          <span className="text-[10px] text-cinnabar-deep whitespace-nowrap">错 {w.count} 次</span>
+        </div>
+        {w.cause && <p className="text-[10px] text-ink-soft mt-1 leading-snug">错因：{w.cause}</p>}
+        <div className="flex gap-3 mt-2">
+          <button className="text-[11px] font-medium text-cinnabar-deep hover:underline" onClick={() => next('wrong', { wrong_id: w.id })}>重练 →</button>
+          <button className="text-[11px] text-ink-faint hover:text-cinnabar-deep" onClick={() => removeWrong(w.id)}>移除</button>
+        </div>
+      </div>
+    );
+  });
+
   const groups = (ov?.packs || []).map((p) => ({
     ...p,
     dueItems: (ov?.due || []).filter((d) => d.pack_id === p.id),
+    weekItems: weeklyItems.filter((i) => i.pack_id === p.id),
     wrongItems: wrong.filter((w) => w.pack_id === p.id),
-  })).filter((p) => p.registered > 0 || p.wrongItems.length > 0);
+  })).filter((p) => (weeklyMode
+    ? p.weekItems.length > 0 || p.wrongItems.length > 0
+    : p.registered > 0 || p.wrongItems.length > 0));
 
-  const queue = groups.length === 0 ? (
+  const weeklyHead = (
+    <div className="shrink-0 border border-line rounded-xl bg-card/35 px-3 py-2.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-xs font-semibold text-ink">本周综合练习</span>
+        <span className="text-[10px] font-mono text-ink-faint">{weekly?.done ?? 0}/{weekly?.capacity ?? 12}</span>
+      </div>
+      <p className="text-[10px] text-ink-faint mt-1 leading-relaxed">
+        {weekly?.empty
+          ? '还没有学完的知识点，先去学习页学一个点。'
+          : weekly?.complete
+            ? '本周已经全部做完，下周再来。'
+            : `本周新学的点优先，不足再补最久没复习的旧点。已派 ${weekly?.assigned ?? 0} 题，还能再派 ${weeklyLeft} 题。`}
+      </p>
+      {!weekly?.complete && !weekly?.empty && (
+        <button className="btn-seal text-xs px-3 py-1.5 mt-2 w-full" disabled={busy === 'next'} onClick={() => next('weekly')}>
+          {busy === 'next' ? '出题中…' : weekly?.assigned ? '继续本周练习 →' : '开始本周练习 →'}
+        </button>
+      )}
+    </div>
+  );
+
+  const queue = groups.length === 0 && !weeklyMode ? (
     <p className="text-[11px] text-ink-faint leading-relaxed mt-1">
       学完知识点后会自动登记复习。第二天开始，按 1→3→7→15→30 天安排巩固。
     </p>
-  ) : groups.map((p) => (
+  ) : (
+    <>
+      {weeklyMode && weeklyHead}
+      {groups.map((p) => (
     <section key={p.id} className="shrink-0 border border-line rounded-xl bg-card/35 overflow-hidden">
       <div className="px-3 py-2 bg-paper-deep/60 border-b border-line/60 flex items-center gap-2">
         <span className="text-xs font-semibold text-ink flex-1">{p.name}</span>
       </div>
       <div className="p-1.5 flex flex-col gap-1.5">
-        {p.dueItems.map((d) => {
+        {weeklyMode ? p.weekItems.map((it, idx) => {
+          const active = cur?.mode === 'weekly' && cur?.pack_id === it.pack_id && cur?.point?.id === it.point_id;
+          const state = !it.done ? { text: '待做', cls: 'text-pine' }
+            : it.result === 'fail' ? { text: '做错 · 已进错题本', cls: 'text-cinnabar-deep' }
+              : { text: '已完成', cls: 'text-ink-faint' };
+          return (
+            <button
+              key={`${it.pack_id}:${it.point_id}`}
+              className={`practice-queue-item w-full text-left border rounded-lg px-3 py-2.5 transition-all ${active
+                ? 'border-pine bg-pine/15 ring-2 ring-pine/25 shadow-sm'
+                : 'border-line bg-card/60 hover:border-pine/60 hover:bg-pine/5'} ${active ? 'is-active' : ''}`}
+              onClick={() => next('weekly', { pack_id: it.pack_id, point_id: it.point_id })}
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xs font-medium truncate text-ink">{it.title}</span>
+                <span className={`text-[10px] whitespace-nowrap ${state.cls}`}>{state.text}</span>
+              </div>
+              <div className="text-[10px] text-ink-faint mt-1">本周第 {idx + 1} 题</div>
+            </button>
+          );
+        }) : p.dueItems.map((d) => {
           const active = cur?.pack_id === d.pack_id && cur?.point?.id === d.point_id && cur?.mode === 'due';
           return (
             <button
@@ -240,41 +317,34 @@ export default function Practice() {
             </button>
           );
         })}
-        {p.wrongItems.map((w) => {
-          const active = cur?.wrong_id === w.id;
-          return (
-            <div key={w.id} className={`border rounded-lg px-3 py-2.5 transition-all ${active
-              ? 'border-cinnabar bg-cinnabar/10 ring-2 ring-cinnabar/20'
-              : 'border-cinnabar/25 bg-cinnabar/5 hover:border-cinnabar/60'}`}>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium truncate text-ink">{w.title}</span>
-                <span className="text-[10px] text-cinnabar-deep whitespace-nowrap">错 {w.count} 次</span>
-              </div>
-              {w.cause && <p className="text-[10px] text-ink-soft mt-1 leading-snug">错因：{w.cause}</p>}
-              <div className="flex gap-3 mt-2">
-                <button className="text-[11px] font-medium text-cinnabar-deep hover:underline" onClick={() => next('wrong', { wrong_id: w.id })}>重练 →</button>
-                <button className="text-[11px] text-ink-faint hover:text-cinnabar-deep" onClick={() => removeWrong(w.id)}>移除</button>
-              </div>
-            </div>
-          );
-        })}
-        {p.dueItems.length === 0 && p.wrongItems.length === 0 && (
+        {wrongBlock(p)}
+        {!weeklyMode && p.dueItems.length === 0 && p.wrongItems.length === 0 && (
           <p className="text-[11px] text-ink-faint px-2 py-2">今天没有待复习，错题也清空了。</p>
+        )}
+        {weeklyMode && p.weekItems.length === 0 && p.wrongItems.length === 0 && (
+          <p className="text-[11px] text-ink-faint px-2 py-2">这门语言本周还没派题。</p>
         )}
       </div>
     </section>
-  ));
+      ))}
+    </>
+  );
 
   const problemBody = !cur ? (
     <div className="flex-1 grid place-items-center">
       <div className="text-center max-w-sm">
         <div className="seal w-14 h-14 mx-auto flex items-center justify-center text-2xl font-bold mb-5">练</div>
-        <h3 className="font-display text-xl font-bold mb-3">按课程复习，不再反复做同一题</h3>
+        <h3 className="font-display text-xl font-bold mb-3">
+          {weeklyMode ? '一周一次，把学过的点过一遍' : '按课程复习，不再反复做同一题'}
+        </h3>
         <p className="text-sm text-ink-soft leading-relaxed">
-          做对后按 1→3→7→15→30 天排期，做错明天重来。每天优先取当天没做过的题；
-          题库不足才补新题，同一天不会反复生成。判题只给提示，不给答案。
+          {weeklyMode
+            ? '每周最多 12 道，一题一个知识点：本周新学的优先，不足再补最久没复习的旧点。做错进错题本，下周还会再出现。判题只给提示，不给答案。'
+            : '做对后按 1→3→7→15→30 天排期，做错明天重来。每天优先取当天没做过的题；题库不足才补新题，同一天不会反复生成。判题只给提示，不给答案。'}
         </p>
-        <p className="text-xs text-ink-faint mt-4">左栏按课程选择待复习或错题。</p>
+        <p className="text-xs text-ink-faint mt-4">
+          {weeklyMode ? '点左栏「开始本周练习」即可，想换节奏去「我的」页。' : '左栏按课程选择待复习或错题。'}
+        </p>
       </div>
     </div>
   ) : (
@@ -283,6 +353,11 @@ export default function Practice() {
         {packName(cur.pack_id)} · {cur.point?.title}
         {cur.mode === 'wrong' && <span className="text-cinnabar-deep ml-2">错题重练 · 错 {cur.count} 次</span>}
         {cur.mode === 'due' && <span className="text-pine ml-2">待复习</span>}
+        {cur.mode === 'weekly' && (
+          <span className="text-pine ml-2">
+            本周综合练习{cur.weekly ? ` · 第 ${cur.weekly.index}/${cur.weekly.capacity} 题` : ''}
+          </span>
+        )}
       </div>
       <h2 className="font-display text-base font-bold leading-snug mb-3">{cur.problem.task}</h2>
       {cur.problem.source && (
@@ -336,15 +411,19 @@ export default function Practice() {
         <div className="border border-pine/40 bg-pine/5 rounded-lg px-3 py-2.5 mb-3 fade-up">
           <div className="text-sm text-pine font-medium">做对了 ✓</div>
           <div className="text-[11px] text-ink-soft mt-1">
-            第 {verdict.sched.reps} 次做对 · 下次复习 {verdict.sched.interval} 天后（{fmtDue(verdict.sched.due)}）
+            {cur.mode === 'weekly'
+              ? `本周已完成 ${verdict.weekly?.done ?? 1}/${verdict.weekly?.capacity ?? 12} 题`
+              : `第 ${verdict.sched?.reps ?? 1} 次做对 · 下次复习 ${verdict.sched?.interval ?? 1} 天后（${verdict.sched?.due ? fmtDue(verdict.sched.due) : '—'}）`}
             {verdict.wrong_removed && <span className="text-pine ml-2">· 已从错题本消除</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-2">
             <button className="btn-ink text-xs px-4 py-1.5" disabled={busy === 'next'} onClick={() => next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })}>
               {busy === 'next' ? '变形中…' : '再练一题 →'}
             </button>
-            <button className="btn-ghost text-xs px-4 py-1.5 !border-pine/55 !text-pine-deep hover:!border-pine hover:!bg-pine/10 hover:!text-pine-deep" disabled={busy === 'next'} onClick={() => next('due', { pack_id: cur.pack_id })}>
-              {busy === 'next' ? '出题中…' : '下一题 →'}
+            <button className="btn-ghost text-xs px-4 py-1.5 !border-pine/55 !text-pine-deep hover:!border-pine hover:!bg-pine/10 hover:!text-pine-deep" disabled={busy === 'next' || (cur.mode === 'weekly' && !!verdict.weekly && verdict.weekly.done >= verdict.weekly.capacity)} onClick={() => (cur.mode === 'weekly' ? next('weekly') : next('due', { pack_id: cur.pack_id }))}>
+              {busy === 'next' ? '出题中…'
+                : cur.mode === 'weekly' && verdict.weekly && verdict.weekly.done >= verdict.weekly.capacity
+                  ? '本周已做完' : '下一题 →'}
             </button>
           </div>
         </div>
@@ -353,7 +432,10 @@ export default function Practice() {
         <div className="border border-cinnabar/40 bg-cinnabar/5 rounded-lg px-3 py-2.5 mb-3 fade-up">
           <div className="text-sm text-cinnabar font-medium">{isChoice ? '还不对，再想想重新选' : '还不对，改改再提交'}</div>
           <p className="text-xs text-ink-soft mt-1 leading-relaxed">{verdict.hint}</p>
-          <div className="text-[10px] text-ink-faint mt-1.5">已记入错题本{verdict.cause ? ` · 错因：${verdict.cause}` : ''} · 复习排期归零，明天重来</div>
+          <div className="text-[10px] text-ink-faint mt-1.5">
+            已记入错题本{verdict.cause ? ` · 错因：${verdict.cause}` : ''}
+            {cur.mode === 'weekly' ? ' · 下周综合练习会再出现这一题' : ' · 复习排期归零，明天重来'}
+          </div>
         </div>
       )}
       {hintOnly && !verdict && (

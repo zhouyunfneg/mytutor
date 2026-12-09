@@ -162,10 +162,39 @@ function PackDistribution({ packs }) {
   );
 }
 
+const PACES = [
+  { id: 'weekly', title: '每周综合练习', desc: '每周最多 12 道，一题一个知识点；本周新学的优先，不足再补最久没复习的旧点。' },
+  { id: 'daily', title: '每日复习', desc: '按 1→3→7→15→30 天排期，做错明天重来；题量多，记得牢。' },
+];
+
 export default function Me() {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
+  const [pace, setPace] = useState(null);
+  const [paceBusy, setPaceBusy] = useState(false);
+  const [paceErr, setPaceErr] = useState('');
+
+  useEffect(() => {
+    api.get('/api/practice/mode')
+      .then((r) => setPace(r.mode))
+      .catch(() => {});
+  }, []);
+
+  const switchPace = async (m) => {
+    if (paceBusy || m === pace) return;
+    setPaceBusy(true);
+    setPaceErr('');
+    try {
+      const r = await api.post('/api/practice/mode', { mode: m });
+      setPace(r.mode);
+      window.dispatchEvent(new Event('mytutor:practice'));
+    } catch (e) {
+      setPaceErr(String(e.message || e));
+    } finally {
+      setPaceBusy(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -226,6 +255,38 @@ export default function Me() {
           <StatCard label="本周学习" value={fmtDuration(data.week_seconds)} note="按周一至今天统计" />
           <StatCard label="累计学习" value={fmtDuration(data.total_seconds)} tone="text-pine-deep" note={data.total_seconds ? '所有已记录的有效学习' : '还没有学习记录'} />
           <StatCard label="连续学习" value={`${data.streak_days} 天`} note="每天满 1 分钟记一个学习日" />
+        </div>
+
+        <div className="paper-card p-5 fade-up">
+          <div className="flex items-baseline justify-between gap-3 mb-1">
+            <h2 className="font-display text-base font-bold">练习节奏</h2>
+            <span className="text-[11px] text-ink-faint">在「练习」页生效</span>
+          </div>
+          <p className="text-xs text-ink-faint mb-3">两种节奏随时切换，已学知识点和错题本都不会丢。</p>
+          <div className="grid sm:grid-cols-2 gap-2">
+            {PACES.map((o) => {
+              const on = pace === o.id;
+              return (
+                <button
+                  key={o.id}
+                  type="button"
+                  aria-pressed={on}
+                  disabled={paceBusy}
+                  onClick={() => switchPace(o.id)}
+                  className={`text-left border rounded-xl px-4 py-3 transition-all ${on
+                    ? 'border-pine bg-pine/10 ring-2 ring-pine/20'
+                    : 'border-line bg-card/60 hover:border-pine/50'} ${paceBusy ? 'opacity-70' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-ink">{o.title}</span>
+                    {on && <span className="text-[10px] text-pine shrink-0">当前</span>}
+                  </div>
+                  <p className="text-[11px] text-ink-faint mt-1 leading-relaxed">{o.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+          {paceErr && <p className="text-xs text-cinnabar mt-2">切换失败：{paceErr}</p>}
         </div>
 
         {data.total_seconds === 0 && (

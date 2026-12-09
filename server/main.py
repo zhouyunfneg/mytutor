@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import activity, auth, config, kb, llm, notes, packs, practice, runner, teach
 
-app = FastAPI(title="MyTutor", version="0.8.8")
+app = FastAPI(title="MyTutor", version="0.8.9")
 
 app.add_middleware(
     CORSMiddleware,
@@ -358,7 +358,7 @@ async def practice_overview():
 
 
 class PracticeNext(BaseModel):
-    mode: str = "due"  # due | wrong | point
+    mode: str = "due"  # due | wrong | point | weekly
     pack_id: str | None = None
     point_id: str | None = None
     wrong_id: str | None = None
@@ -375,18 +375,37 @@ async def practice_next(body: PracticeNext):
         return _teach_err(e)
 
 
+class PracticeMode(BaseModel):
+    mode: str  # weekly | daily
+
+
+@app.get("/api/practice/mode")
+async def practice_mode_get():
+    return {"mode": practice.mode()}
+
+
+@app.post("/api/practice/mode")
+async def practice_mode_set(body: PracticeMode):
+    try:
+        return {"mode": practice.set_mode(body.mode)}
+    except Exception as e:
+        return _teach_err(e)
+
+
 class PracticeSubmit(BaseModel):
     pack_id: str
     problem_id: str
     code: str = ""
     wrong_id: str | None = None
     choice: int | None = None
+    mode: str | None = None  # weekly 时只记本周进度，不动每日排期
 
 
 @app.post("/api/practice/submit")
 async def practice_submit(body: PracticeSubmit):
     try:
-        return await practice.submit(body.pack_id, body.problem_id, body.code, body.wrong_id, body.choice)
+        return await practice.submit(body.pack_id, body.problem_id, body.code, body.wrong_id,
+                                     body.choice, mode=body.mode)
     except Exception as e:
         return _teach_err(e)
 
