@@ -57,6 +57,7 @@ export default function Practice() {
   const [manualRange, setManualRange] = useState('yesterday');
   const [manualBusy, setManualBusy] = useState(false);
   const [manualErr, setManualErr] = useState(null);
+  const [manualEditing, setManualEditing] = useState(false);
   const { reportContext } = useStudyTimer();
 
   useEffect(() => {
@@ -156,6 +157,7 @@ export default function Practice() {
       const r = await api.post('/api/practice/manual', { pack_id: manualActive, range: manualRange });
       if (r && r.ok === false) setManualErr(r.error);
       else {
+        setManualEditing(false);
         openProblem(r);
         refreshOv();
         refreshWrong();
@@ -233,7 +235,7 @@ export default function Practice() {
   const manualCandidates = (ov?.packs || []).filter((p) => p.learned > 0);
   const manualActive = manualPack || cur?.pack_id || manualCandidates[0]?.id || null;
   const manualBatch = manualActive ? manualMap[manualActive] : null;
-  const manualRangeLabel = { yesterday: '昨天', '3d': '近3天', '7d': '近7天', all: '全部' };
+  const manualRangeLabel = { yesterday: '昨天', '3d': '近3天', '7d': '近7天', all: '全部已学' };
 
   const stats = weeklyMode ? (
     <>
@@ -297,85 +299,106 @@ export default function Practice() {
   );
 
   const manualCard = (
-    <div className="shrink-0 border border-pine/35 rounded-xl bg-pine/5 px-3 py-2.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs font-semibold text-pine-deep">手动生成练习</span>
-        <span className="text-[10px] text-ink-faint">独立于每周 / 每日</span>
+    <div data-testid="manual-card" className="shrink-0 border border-pine/30 rounded-xl bg-pine/5 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-pine-deep">
+          <span className="w-1.5 h-1.5 rounded-full bg-pine" aria-hidden="true" />
+          手动练习
+        </span>
+        <span className="text-[10px] text-ink-faint">
+          {manualBatch
+            ? `${manualRangeLabel[manualBatch.range] || ''} · ${manualBatch.done}/${manualBatch.total}`
+            : '不影响排期'}
+        </span>
       </div>
-      <p className="text-[10px] text-ink-faint mt-1 leading-relaxed">
-        选语言和范围，从学过的点里抽 5 个巩固；不动复习排期，做错照常进错题本。
-      </p>
+
       {manualCandidates.length === 0 ? (
-        <p className="text-[11px] text-ink-faint mt-2">还没有学完的知识点，先去学习页学一个点。</p>
-      ) : (
+        <p className="text-[11px] text-ink-faint mt-2 leading-relaxed">还没有学完的知识点，先去学习页学一个点。</p>
+      ) : (!manualBatch || manualEditing) ? (
         <>
-          <div className="flex flex-wrap gap-1.5 mt-2">
-            {manualCandidates.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={manualActive === p.id}
-                onClick={() => setManualPack(p.id)}
-                className={`text-[10px] px-2 py-1 rounded-full border transition-colors ${manualActive === p.id
-                  ? 'border-pine bg-pine text-white'
-                  : 'border-line bg-card/60 text-ink-soft hover:border-pine/60'}`}
+          <p className="text-[10px] text-ink-faint mt-1.5 leading-relaxed">
+            从学过的点里抽最多 5 个，每门语言各一组。
+          </p>
+          <div className="flex flex-col gap-1.5 mt-2">
+            {manualCandidates.length > 1 && (
+              <select
+                className="field w-full text-xs py-1.5"
+                value={manualActive || ''}
+                onChange={(e) => {
+                  const pid = e.target.value;
+                  setManualPack(pid);
+                  if (manualMap[pid]?.range) setManualRange(manualMap[pid].range);
+                }}
+                aria-label="选择语言"
               >
-                {p.name}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-1.5 mt-2">
-            {Object.entries({ yesterday: '昨天', '3d': '近3天', '7d': '近7天', all: '全部' }).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={manualRange === id}
-                onClick={() => setManualRange(id)}
-                className={`text-[10px] px-2 py-1 rounded-md border transition-colors ${manualRange === id
-                  ? 'border-pine text-pine-deep bg-card'
-                  : 'border-line bg-card/60 text-ink-faint hover:border-pine/60'}`}
+                {manualCandidates.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            )}
+            <div className="flex items-center gap-1.5">
+              <select
+                data-testid="manual-range"
+                className="field flex-1 min-w-0 text-xs py-1.5"
+                value={manualRange}
+                onChange={(e) => setManualRange(e.target.value)}
+                aria-label="选择范围"
               >
-                {label}
+                {Object.entries({ yesterday: '昨天', '3d': '近3天', '7d': '近7天', all: '全部已学' }).map(([id, label]) => (
+                  <option key={id} value={id}>{label}</option>
+                ))}
+              </select>
+              <button
+                data-testid="manual-generate"
+                className="btn-seal shrink-0 text-xs px-3 min-h-[34px]"
+                disabled={manualBusy || busy === 'next'}
+                onClick={generateManual}
+              >
+                {manualBusy ? '生成中…' : manualBatch ? '重新生成' : '生成'}
               </button>
-            ))}
+            </div>
           </div>
-          <button
-            className="btn-seal text-xs px-3 py-1.5 mt-2 w-full"
-            disabled={manualBusy || busy === 'next'}
-            onClick={generateManual}
-          >
-            {manualBusy ? '生成中…' : manualBatch ? '换一组并开始 →' : '生成 5 道并开始 →'}
-          </button>
           {manualErr && <p className="text-[10px] text-cinnabar mt-1.5 leading-snug">{manualErr}</p>}
           {manualBatch && (
-            <div className="mt-2 flex flex-col gap-1.5">
-              <div className="text-[10px] text-ink-faint">
-                已选 {manualBatch.total} 个点 · 完成 {manualBatch.done}/{manualBatch.total}
-                {manualBatch.range ? ` · ${manualRangeLabel[manualBatch.range] || ''}` : ''}
-              </div>
-              {manualBatch.items.map((it) => {
-                const active = cur?.mode === 'manual' && cur?.pack_id === manualActive && cur?.point?.id === it.point_id;
-                const state = !it.done ? '待做' : it.result === 'fail' ? '做错' : '已练';
-                return (
-                  <button
-                    key={it.point_id}
-                    type="button"
-                    className={`practice-queue-item w-full text-left border rounded-lg px-2.5 py-2 transition-all ${active
-                      ? 'border-pine bg-pine/15 ring-2 ring-pine/25'
-                      : 'border-line bg-card/60 hover:border-pine/60 hover:bg-pine/5'}`}
-                    onClick={() => next('manual', { pack_id: manualActive, point_id: it.point_id })}
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-[11px] font-medium truncate text-ink">{it.title}</span>
-                      <span className={`text-[10px] whitespace-nowrap ${state === '做错' ? 'text-cinnabar-deep' : state === '已练' ? 'text-ink-faint' : 'text-pine'}`}>
-                        {state}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            <button className="text-[10px] text-ink-faint hover:text-pine mt-2" onClick={() => setManualEditing(false)}>
+              取消
+            </button>
           )}
+        </>
+      ) : (
+        <>
+          <div className="mt-2 flex flex-col gap-0.5">
+            {manualBatch.items.map((it) => {
+              const active = cur?.mode === 'manual' && cur?.pack_id === manualActive && cur?.point?.id === it.point_id;
+              const mark = !it.done ? '○' : it.result === 'fail' ? '×' : '✓';
+              const state = !it.done ? '待做' : it.result === 'fail' ? '做错' : '已练';
+              return (
+                <button
+                  key={it.point_id}
+                  type="button"
+                  className={`practice-queue-item w-full text-left flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors ${active
+                    ? 'bg-pine/15 text-ink'
+                    : 'hover:bg-card/70'}`}
+                  onClick={() => next('manual', { pack_id: manualActive, point_id: it.point_id })}
+                >
+                  <span className={`w-3 shrink-0 text-center text-[11px] ${mark === '✓' ? 'text-pine' : mark === '×' ? 'text-cinnabar-deep' : 'text-ink-faint'}`}>
+                    {mark}
+                  </span>
+                  <span className="flex-1 min-w-0 truncate text-[11px] text-ink">{it.title}</span>
+                  <span className={`shrink-0 text-[10px] ${state === '做错' ? 'text-cinnabar-deep' : state === '已练' ? 'text-ink-faint' : 'text-pine'}`}>
+                    {state}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            className="text-[10px] text-ink-faint hover:text-pine mt-1.5"
+            onClick={() => {
+              setManualRange(manualBatch.range || manualRange);
+              setManualEditing(true);
+            }}
+          >
+            换一组
+          </button>
         </>
       )}
     </div>
