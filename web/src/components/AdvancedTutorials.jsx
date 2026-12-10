@@ -77,7 +77,7 @@ export default function AdvancedTutorials({ packId }) {
         ))}
       </div>
 
-      <p className="advanced-source-note">原创导学 · 延伸阅读以 MDN 官方文档为主</p>
+      <p className="advanced-source-note">{course.sourceNote || '原创导学 · 延伸阅读以 MDN 官方文档为主'}</p>
     </section>
   );
 }

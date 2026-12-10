@@ -166,6 +166,227 @@ input:user-invalid {
       },
     ],
   },
+  javascript: {
+    title: 'JavaScript 进阶教程',
+    prerequisite: '完成入门主线后',
+    summary: '入门课刻意只讲语言本身；进阶部分补上浏览器这条主线：DOM、事件、表单、网络与存储，再用正则、迭代器与 Proxy 补语言深处，最后做一个可交互清单页。章节划分参考《现代 JavaScript 教程》的「浏览器：文档，事件，接口」与「其他文章」，讲解为原创中文导学，不搬运原文。',
+    note: '自学补充 · 不计入入门进度',
+    sourceNote: '原创导学 · 章节结构参考《现代 JavaScript 教程》，延伸阅读附原文与 MDN',
+    modules: [
+      {
+        id: 'browser-dom',
+        title: '浏览器与 DOM',
+        focus: '把页面看成一棵可查询、可修改的节点树',
+        outcomes: [
+          '看懂 DOM 树与节点类型，能用 querySelector 精确定位',
+          '会创建、插入、移动、删除节点',
+          '区分 textContent 与 innerHTML，改样式优先切 class',
+        ],
+        lesson: [
+          '入门时 JS 只跑在 Node，没有页面。浏览器里 JS 的第一步不是算数，而是拿到页面这张“节点树”。document 是入口，元素、文本、注释都是节点；日常操作的对象基本是元素。',
+          '查询优先用 querySelector / querySelectorAll（CSS 选择器）；写文本用 textContent（不会被当成 HTML 解析），只有确实要插 HTML 时才用 innerHTML。改样式优先切 class，而不是堆 style 属性；批量插入先用 DocumentFragment 拼好，再一次性挂到页面上。',
+        ],
+        code: `const list = document.querySelector('#todo-list');
+
+const item = document.createElement('li');
+item.className = 'todo-item';
+item.textContent = '买牛奶';
+list.append(item);
+
+const frag = document.createDocumentFragment();
+for (const text of ['读书', '跑步']) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  frag.append(li);
+}
+list.append(frag);`,
+        practice: '打开任意网页，在 Console 里用 querySelector 找到页面标题和第一个链接；改标题文字，再给它加一个 class。刷新页面确认改动消失，理解 DOM 改动只存在当前页面。',
+        resources: [
+          { label: '现代 JS 教程：DOM 树', url: 'https://zh.javascript.info/dom-nodes' },
+          { label: '现代 JS 教程：搜索元素', url: 'https://zh.javascript.info/searching-elements-dom' },
+          { label: '现代 JS 教程：修改文档', url: 'https://zh.javascript.info/modifying-document' },
+          { label: 'MDN：DOM 简介', url: 'https://developer.mozilla.org/zh-CN/docs/Web/API/Document_Object_Model/Introduction' },
+        ],
+      },
+      {
+        id: 'events-delegation',
+        title: '事件、冒泡与委托',
+        focus: '让页面响应用户，而不是靠轮询猜状态',
+        outcomes: [
+          '会用 addEventListener 绑定与移除事件',
+          '理解冒泡与捕获，能解释为什么点按钮也触发外层',
+          '用事件委托处理动态列表，分清 preventDefault 与 stopPropagation',
+        ],
+        lesson: [
+          '事件不是“点击那一刻执行”，而是浏览器把发生的事打包成事件对象，沿 DOM 树传播。默认从目标往上冒泡，所以外层监听器也会收到；捕获阶段方向相反。理解传播顺序，才能解释“为什么点一下触发了两次”。',
+          '列表项经常动态增删，逐个绑定容易漏。把监听器挂在父容器上，用 event.target.closest(\'li\') 找到真正被点的项，就是事件委托。preventDefault 阻止浏览器默认行为（比如提交表单、点链接跳转），stopPropagation 阻止事件继续传播，两者解决的问题不同，不要混用。',
+        ],
+        code: `document.querySelector('#todo-list').addEventListener('click', (event) => {
+  const item = event.target.closest('li');
+  if (!item) return;
+  item.classList.toggle('done');
+});
+
+document.querySelector('#todo-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = event.currentTarget.elements.title;
+  if (!input.value.trim()) return;
+  // 在这里创建并插入新条目
+});`,
+        practice: '给清单加“删除”按钮：按钮写在 li 里，但监听器只挂在 ul 上；点击后移除对应 li，并在 Console 按顺序打印事件经过的节点，验证冒泡。',
+        resources: [
+          { label: '现代 JS 教程：浏览器事件简介', url: 'https://zh.javascript.info/introduction-browser-events' },
+          { label: '现代 JS 教程：冒泡和捕获', url: 'https://zh.javascript.info/bubbling-and-capturing' },
+          { label: '现代 JS 教程：事件委托', url: 'https://zh.javascript.info/event-delegation' },
+          { label: 'MDN：事件简介', url: 'https://developer.mozilla.org/zh-CN/docs/Learn_web_development/Core/Scripting/Events' },
+        ],
+      },
+      {
+        id: 'forms-lifecycle',
+        title: '表单与页面生命周期',
+        focus: '把用户输入稳稳接住，并在正确的时机初始化',
+        outcomes: [
+          '读取表单控件值，理解 input / change / submit 的触发差异',
+          '用原生约束校验加自定义提示，阻止无效提交',
+          '知道 DOMContentLoaded 与 load 的区别，脚本放对位置',
+        ],
+        lesson: [
+          '表单是浏览器原生能力：required、type="email" 等约束先由浏览器检查，JS 只补它表达不了的部分。input 在每次输入时触发，change 在值确定后触发；提交事件里先 preventDefault，再统一校验，避免页面跳走。',
+          '脚本执行时页面可能还没解析完。把 script 放在 body 末尾，或用 defer；需要等 DOM 就监听 DOMContentLoaded，等图片等资源用 load。不要在 DOMContentLoaded 里做耗时同步操作，那会把首屏卡住。',
+        ],
+        code: `const form = document.querySelector('#signup');
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const { email, agree } = form.elements;
+
+  if (!email.checkValidity()) {
+    email.reportValidity();
+    return;
+  }
+  if (!agree.checked) {
+    alert('请先同意条款');
+    return;
+  }
+  console.log('提交', email.value);
+});`,
+        practice: '做一个两字段表单（邮箱 + 同意条款）：邮箱格式交给 HTML 约束，条款交给 JS 校验；提交成功后清空表单并在页面显示成功提示。用 DevTools 的 Network 面板确认没有真的发请求。',
+        resources: [
+          { label: '现代 JS 教程：表单属性和方法', url: 'https://zh.javascript.info/form-elements' },
+          { label: '现代 JS 教程：表单提交', url: 'https://zh.javascript.info/forms-submit' },
+          { label: '现代 JS 教程：change / input 事件', url: 'https://zh.javascript.info/events-change-input' },
+          { label: '现代 JS 教程：页面生命周期', url: 'https://zh.javascript.info/onload-ondomcontentloaded' },
+        ],
+      },
+      {
+        id: 'network-storage',
+        title: '网络请求与浏览器存储',
+        focus: '从本地数据走向真实数据，并让数据在刷新后还在',
+        outcomes: [
+          '用 fetch 发 GET / POST，检查 res.ok 并解析 JSON',
+          '处理加载、失败与中止，不让错误静默吞掉',
+          '用 localStorage 存少量数据，知道它只存字符串、按源隔离',
+        ],
+        lesson: [
+          'fetch 只在网络层失败时 reject；404、500 仍然是“成功返回”，必须自己检查 res.ok。解析 JSON 前先看内容类型；写请求记得设置 Content-Type，并把对象序列化成字符串。',
+          'localStorage 简单、同步、容量约 5MB，只适合少量非敏感数据；它按源隔离，刷新和重开浏览器都在。存对象要 JSON.stringify，读出来要 parse 并容错。不要把令牌、密码之类敏感信息放进去。',
+        ],
+        code: `async function loadTodos() {
+  const res = await fetch('/api/todos');
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+function saveDraft(todos) {
+  localStorage.setItem('todos-draft', JSON.stringify(todos));
+}
+
+const draft = JSON.parse(localStorage.getItem('todos-draft') || '[]');`,
+        practice: '用一个返回 JSON 的公开接口或本地文件拉一组数据，渲染成列表；把结果缓存到 localStorage，刷新时先显示缓存、再请求更新，失败时给出提示。',
+        resources: [
+          { label: '现代 JS 教程：Fetch', url: 'https://zh.javascript.info/fetch' },
+          { label: '现代 JS 教程：Fetch 跨源请求', url: 'https://zh.javascript.info/fetch-crossorigin' },
+          { label: '现代 JS 教程：LocalStorage', url: 'https://zh.javascript.info/localstorage' },
+          { label: 'MDN：Fetch API', url: 'https://developer.mozilla.org/zh-CN/docs/Web/API/Fetch_API' },
+        ],
+      },
+      {
+        id: 'language-deep',
+        title: '语言深水区：正则、迭代器与 Proxy',
+        focus: '处理文本与抽象结构时，少写重复循环',
+        outcomes: [
+          '会写常用正则，用 test / match / replace，知道贪婪与分组',
+          '理解可迭代协议，能写 generator 分步产出',
+          '知道 Proxy 能拦截读写，Reflect 提供配套默认行为',
+        ],
+        lesson: [
+          '正则不是“万能查找”，先明确要匹配的边界和失败情况。test 只回答有没有，match 取结果，replace 做替换；量词默认贪婪，需要时用 ? 变惰性。复杂表达式先用小样本验证，再放进业务代码。',
+          '可迭代对象让 for...of 和展开语法工作；generator 用 function* 和 yield 把一次计算拆成多步。Proxy 包住对象，在 get / set 时插入逻辑，适合做校验、日志或响应式；Reflect 提供对应的默认行为，避免手写陷阱。',
+        ],
+        code: `const re = /(\\d{4})-(\\d{2})-(\\d{2})/;
+const m = '2026-12-10'.match(re);
+console.log(m[1], m[2], m[3]);
+
+function* countdown(n) {
+  while (n > 0) yield n--;
+}
+console.log([...countdown(3)]); // [3, 2, 1]
+
+const safe = new Proxy({}, {
+  set(target, key, value) {
+    if (typeof value !== 'number') throw new TypeError('只接受数字');
+    return Reflect.set(target, key, value);
+  },
+});`,
+        practice: '写一个表单校验器：用正则检查手机号或日期，用 generator 生成一组测试输入，用 Proxy 包住表单数据并在写入时拒绝空字符串。先列测试用例，再写实现。',
+        resources: [
+          { label: '现代 JS 教程：正则表达式', url: 'https://zh.javascript.info/regular-expressions' },
+          { label: '现代 JS 教程：Generator', url: 'https://zh.javascript.info/generators' },
+          { label: '现代 JS 教程：Proxy 和 Reflect', url: 'https://zh.javascript.info/proxy' },
+          { label: 'MDN：迭代协议', url: 'https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Iteration_protocols' },
+        ],
+      },
+      {
+        id: 'capstone-todo',
+        title: '综合项目：可交互清单页',
+        focus: '把 DOM、事件、表单、存储和语言工具串成一个能用的页面',
+        outcomes: [
+          '完成增删改查、筛选、空状态与错误提示',
+          '数据变化后同步 localStorage，刷新不丢',
+          '用 DevTools 断点定位问题，能说清每层职责',
+        ],
+        lesson: [
+          '项目不求功能多，求闭环：输入 → 列表 → 完成/删除 → 持久化 → 刷新恢复。先写数据层（数组 + 存储），再写渲染函数，最后接事件；每次数据变化只调用一个 render，避免 DOM 和状态各改各的。',
+          '把代码拆成 store（读写与持久化）、view（渲染）、events（绑定）三块；出错时先看 Console 和断点，不要靠反复刷新猜。完成后用键盘走一遍，确认按钮可聚焦、回车可提交。',
+        ],
+        code: `const store = {
+  items: JSON.parse(localStorage.getItem('todos') || '[]'),
+  save() {
+    localStorage.setItem('todos', JSON.stringify(this.items));
+  },
+  add(title) {
+    this.items.push({ id: Date.now(), title, done: false });
+    this.save();
+  },
+  toggle(id) {
+    const item = this.items.find((x) => x.id === id);
+    if (item) { item.done = !item.done; this.save(); }
+  },
+  remove(id) {
+    this.items = this.items.filter((x) => x.id !== id);
+    this.save();
+  },
+};`,
+        practice: '从零做一个清单页：支持添加、勾选完成、删除、按状态筛选、刷新恢复，数据为空时显示空状态。完成后用 DevTools 断点跟踪一次“添加”流程，记录数据从输入到存储经过的函数。',
+        resources: [
+          { label: '现代 JS 教程：Document 章节', url: 'https://zh.javascript.info/document' },
+          { label: '现代 JS 教程：浏览器存储', url: 'https://zh.javascript.info/data-storage' },
+          { label: 'MDN：客户端存储', url: 'https://developer.mozilla.org/zh-CN/docs/Learn_web_development/Extensions/Client-side_APIs/Client-side_storage' },
+          { label: 'MDN：调试 JavaScript', url: 'https://developer.mozilla.org/zh-CN/docs/Learn_web_development/Core/Scripting/Debugging_JavaScript' },
+        ],
+      },
+    ],
+  },
 };
 
 export const getAdvancedTutorial = (packId) => ADVANCED_TUTORIALS[packId] || null;
