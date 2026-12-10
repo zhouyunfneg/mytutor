@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import activity, auth, config, kb, llm, notes, packs, practice, runner, teach
 
-app = FastAPI(title="MyTutor", version="0.8.12")
+app = FastAPI(title="MyTutor", version="0.8.13")
 
 app.add_middleware(
     CORSMiddleware,
@@ -358,7 +358,7 @@ async def practice_overview():
 
 
 class PracticeNext(BaseModel):
-    mode: str = "due"  # due | wrong | point | weekly
+    mode: str = "due"  # due | wrong | point | weekly | manual
     pack_id: str | None = None
     point_id: str | None = None
     wrong_id: str | None = None
@@ -377,6 +377,19 @@ async def practice_next(body: PracticeNext):
 
 class PracticeMode(BaseModel):
     mode: str  # weekly | daily
+
+
+class PracticeManual(BaseModel):
+    pack_id: str
+    range: str = "yesterday"  # yesterday | 3d | 7d | all
+
+
+@app.post("/api/practice/manual")
+async def practice_manual(body: PracticeManual):
+    try:
+        return await practice.manual_start(body.pack_id, body.range)
+    except Exception as e:
+        return _teach_err(e)
 
 
 @app.get("/api/practice/mode")
@@ -398,7 +411,7 @@ class PracticeSubmit(BaseModel):
     code: str = ""
     wrong_id: str | None = None
     choice: int | None = None
-    mode: str | None = None  # weekly 时只记本周进度，不动每日排期
+    mode: str | None = None  # weekly/manual 时只记本组进度，不动每日排期
 
 
 @app.post("/api/practice/submit")

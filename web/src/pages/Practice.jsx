@@ -53,6 +53,10 @@ export default function Practice() {
   const questionRef = useRef(null);
   const isMobile = useIsMobile();
   const [mTab, setMTab] = useState('problem');
+  const [manualPack, setManualPack] = useState(null);
+  const [manualRange, setManualRange] = useState('yesterday');
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualErr, setManualErr] = useState(null);
   const { reportContext } = useStudyTimer();
 
   useEffect(() => {
@@ -143,6 +147,26 @@ export default function Practice() {
     }
   };
 
+  // 手动生成：选语言 + 时间范围，抽 5 个已学点，后端立刻出第一题
+  const generateManual = async () => {
+    if (!manualActive) return;
+    setManualBusy(true);
+    setManualErr(null);
+    try {
+      const r = await api.post('/api/practice/manual', { pack_id: manualActive, range: manualRange });
+      if (r && r.ok === false) setManualErr(r.error);
+      else {
+        openProblem(r);
+        refreshOv();
+        refreshWrong();
+      }
+    } catch (e) {
+      setManualErr(String(e.message || e));
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   const submit = async () => {
     if (!cur) return;
     setBusy('submit');
@@ -158,6 +182,7 @@ export default function Practice() {
       if (r && r.ok === false) setErr(r.error);
       else {
         setVerdict(r);
+        if (r.manual) setCur((c) => (c ? { ...c, manual: r.manual } : c));
         refreshWrong();
         refreshOv();
       }
@@ -202,6 +227,13 @@ export default function Practice() {
   const weekly = ov?.weekly;
   const weeklyItems = weekly?.items || [];
   const weeklyLeft = Math.max(0, (weekly?.capacity ?? 12) - (weekly?.assigned ?? 0));
+
+  // 手动生成练习：按语言各存一组，独立于每周/每日排期
+  const manualMap = ov?.manual || {};
+  const manualCandidates = (ov?.packs || []).filter((p) => p.learned > 0);
+  const manualActive = manualPack || cur?.pack_id || manualCandidates[0]?.id || null;
+  const manualBatch = manualActive ? manualMap[manualActive] : null;
+  const manualRangeLabel = { yesterday: '昨天', '3d': '近3天', '7d': '近7天', all: '全部' };
 
   const stats = weeklyMode ? (
     <>
@@ -264,12 +296,94 @@ export default function Practice() {
     </div>
   );
 
-  const queue = groups.length === 0 && !weeklyMode ? (
-    <p className="text-[11px] text-ink-faint leading-relaxed mt-1">
-      学完知识点后会自动登记复习。第二天开始，按 1→3→7→15→30 天安排巩固。
-    </p>
-  ) : (
+  const manualCard = (
+    <div className="shrink-0 border border-pine/35 rounded-xl bg-pine/5 px-3 py-2.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-xs font-semibold text-pine-deep">手动生成练习</span>
+        <span className="text-[10px] text-ink-faint">独立于每周 / 每日</span>
+      </div>
+      <p className="text-[10px] text-ink-faint mt-1 leading-relaxed">
+        选语言和范围，从学过的点里抽 5 个巩固；不动复习排期，做错照常进错题本。
+      </p>
+      {manualCandidates.length === 0 ? (
+        <p className="text-[11px] text-ink-faint mt-2">还没有学完的知识点，先去学习页学一个点。</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {manualCandidates.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={manualActive === p.id}
+                onClick={() => setManualPack(p.id)}
+                className={`text-[10px] px-2 py-1 rounded-full border transition-colors ${manualActive === p.id
+                  ? 'border-pine bg-pine text-white'
+                  : 'border-line bg-card/60 text-ink-soft hover:border-pine/60'}`}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {Object.entries({ yesterday: '昨天', '3d': '近3天', '7d': '近7天', all: '全部' }).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={manualRange === id}
+                onClick={() => setManualRange(id)}
+                className={`text-[10px] px-2 py-1 rounded-md border transition-colors ${manualRange === id
+                  ? 'border-pine text-pine-deep bg-card'
+                  : 'border-line bg-card/60 text-ink-faint hover:border-pine/60'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button
+            className="btn-seal text-xs px-3 py-1.5 mt-2 w-full"
+            disabled={manualBusy || busy === 'next'}
+            onClick={generateManual}
+          >
+            {manualBusy ? '生成中…' : manualBatch ? '换一组并开始 →' : '生成 5 道并开始 →'}
+          </button>
+          {manualErr && <p className="text-[10px] text-cinnabar mt-1.5 leading-snug">{manualErr}</p>}
+          {manualBatch && (
+            <div className="mt-2 flex flex-col gap-1.5">
+              <div className="text-[10px] text-ink-faint">
+                已选 {manualBatch.total} 个点 · 完成 {manualBatch.done}/{manualBatch.total}
+                {manualBatch.range ? ` · ${manualRangeLabel[manualBatch.range] || ''}` : ''}
+              </div>
+              {manualBatch.items.map((it) => {
+                const active = cur?.mode === 'manual' && cur?.pack_id === manualActive && cur?.point?.id === it.point_id;
+                const state = !it.done ? '待做' : it.result === 'fail' ? '做错' : '已练';
+                return (
+                  <button
+                    key={it.point_id}
+                    type="button"
+                    className={`practice-queue-item w-full text-left border rounded-lg px-2.5 py-2 transition-all ${active
+                      ? 'border-pine bg-pine/15 ring-2 ring-pine/25'
+                      : 'border-line bg-card/60 hover:border-pine/60 hover:bg-pine/5'}`}
+                    onClick={() => next('manual', { pack_id: manualActive, point_id: it.point_id })}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[11px] font-medium truncate text-ink">{it.title}</span>
+                      <span className={`text-[10px] whitespace-nowrap ${state === '做错' ? 'text-cinnabar-deep' : state === '已练' ? 'text-ink-faint' : 'text-pine'}`}>
+                        {state}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  const queue = (
     <>
+      {manualCard}
       {weeklyMode && weeklyHead}
       {groups.map((p) => (
     <section key={p.id} className="shrink-0 border border-line rounded-xl bg-card/35 overflow-hidden">
@@ -327,6 +441,11 @@ export default function Practice() {
       </div>
     </section>
       ))}
+      {groups.length === 0 && !weeklyMode && (
+        <p className="text-[11px] text-ink-faint leading-relaxed mt-1">
+          学完知识点后会自动登记复习。第二天开始，按 1→3→7→15→30 天安排巩固；也可以在上面手动生成练习。
+        </p>
+      )}
     </>
   );
 
@@ -343,7 +462,7 @@ export default function Practice() {
             : '做对后按 1→3→7→15→30 天排期，做错明天重来。每天优先取当天没做过的题；题库不足才补新题，同一天不会反复生成。判题只给提示，不给答案。'}
         </p>
         <p className="text-xs text-ink-faint mt-4">
-          {weeklyMode ? '点左栏「开始本周练习」即可，想换节奏去「我的」页。' : '左栏按课程选择待复习或错题。'}
+          {weeklyMode ? '点左栏「开始本周练习」即可；也可以手动生成练习，想换节奏去「我的」页。' : '左栏可手动生成练习，或按课程选择待复习或错题。'}
         </p>
       </div>
     </div>
@@ -356,6 +475,11 @@ export default function Practice() {
         {cur.mode === 'weekly' && (
           <span className="text-pine ml-2">
             本周综合练习{cur.weekly ? ` · 第 ${cur.weekly.index}/${cur.weekly.capacity} 题` : ''}
+          </span>
+        )}
+        {cur.mode === 'manual' && (
+          <span className="text-pine ml-2">
+            手动练习{cur.manual ? ` · 已完成 ${cur.manual.done}/${cur.manual.total}` : ''}
           </span>
         )}
       </div>
@@ -401,7 +525,9 @@ export default function Practice() {
           <button className="btn-ghost text-xs px-3 py-1.5" onClick={() => setInject({ lang: lockLang || 'python', code: cur.problem.starter, n: Date.now() })}>载入起始代码</button>
         )}
         {cur.mode !== 'wrong' && (
-          <button className="btn-ghost text-xs px-3 py-1.5" disabled={busy === 'next'} onClick={() => next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true })}>
+          <button className="btn-ghost text-xs px-3 py-1.5" disabled={busy === 'next'} onClick={() => (cur.mode === 'manual'
+            ? next('manual', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true })
+            : next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true }))}>
             {busy === 'next' ? '出题中…' : '换一题'}
           </button>
         )}
@@ -411,19 +537,33 @@ export default function Practice() {
         <div className="border border-pine/40 bg-pine/5 rounded-lg px-3 py-2.5 mb-3 fade-up">
           <div className="text-sm text-pine font-medium">做对了 ✓</div>
           <div className="text-[11px] text-ink-soft mt-1">
-            {cur.mode === 'weekly'
-              ? `本周已完成 ${verdict.weekly?.done ?? 1}/${verdict.weekly?.capacity ?? 12} 题`
-              : `第 ${verdict.sched?.reps ?? 1} 次做对 · 下次复习 ${verdict.sched?.interval ?? 1} 天后（${verdict.sched?.due ? fmtDue(verdict.sched.due) : '—'}）`}
+            {cur.mode === 'manual'
+              ? `手动练习完成 ${verdict.manual?.done ?? 1}/${verdict.manual?.total ?? 5} 个点 · 不影响复习排期`
+              : cur.mode === 'weekly'
+                ? `本周已完成 ${verdict.weekly?.done ?? 1}/${verdict.weekly?.capacity ?? 12} 题`
+                : `第 ${verdict.sched?.reps ?? 1} 次做对 · 下次复习 ${verdict.sched?.interval ?? 1} 天后（${verdict.sched?.due ? fmtDue(verdict.sched.due) : '—'}）`}
             {verdict.wrong_removed && <span className="text-pine ml-2">· 已从错题本消除</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-2">
-            <button className="btn-ink text-xs px-4 py-1.5" disabled={busy === 'next'} onClick={() => next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })}>
+            <button className="btn-ink text-xs px-4 py-1.5" disabled={busy === 'next'} onClick={() => (cur.mode === 'manual'
+              ? next('manual', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })
+              : next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task }))}>
               {busy === 'next' ? '变形中…' : '再练一题 →'}
             </button>
-            <button className="btn-ghost text-xs px-4 py-1.5 !border-pine/55 !text-pine-deep hover:!border-pine hover:!bg-pine/10 hover:!text-pine-deep" disabled={busy === 'next' || (cur.mode === 'weekly' && !!verdict.weekly && verdict.weekly.done >= verdict.weekly.capacity)} onClick={() => (cur.mode === 'weekly' ? next('weekly') : next('due', { pack_id: cur.pack_id }))}>
+            <button
+              className="btn-ghost text-xs px-4 py-1.5 !border-pine/55 !text-pine-deep hover:!border-pine hover:!bg-pine/10 hover:!text-pine-deep"
+              disabled={busy === 'next'
+                || (cur.mode === 'weekly' && !!verdict.weekly && verdict.weekly.done >= verdict.weekly.capacity)
+                || (cur.mode === 'manual' && !!verdict.manual && verdict.manual.done >= verdict.manual.total)}
+              onClick={() => (cur.mode === 'weekly'
+                ? next('weekly')
+                : cur.mode === 'manual' ? next('manual', { pack_id: cur.pack_id }) : next('due', { pack_id: cur.pack_id }))}
+            >
               {busy === 'next' ? '出题中…'
                 : cur.mode === 'weekly' && verdict.weekly && verdict.weekly.done >= verdict.weekly.capacity
-                  ? '本周已做完' : '下一题 →'}
+                  ? '本周已做完'
+                  : cur.mode === 'manual' && verdict.manual && verdict.manual.done >= verdict.manual.total
+                    ? '本组已做完' : '下一题 →'}
             </button>
           </div>
         </div>
@@ -434,7 +574,9 @@ export default function Practice() {
           <p className="text-xs text-ink-soft mt-1 leading-relaxed">{verdict.hint}</p>
           <div className="text-[10px] text-ink-faint mt-1.5">
             已记入错题本{verdict.cause ? ` · 错因：${verdict.cause}` : ''}
-            {cur.mode === 'weekly' ? ' · 下周综合练习会再出现这一题' : ' · 复习排期归零，明天重来'}
+            {cur.mode === 'weekly'
+              ? ' · 下周综合练习会再出现这一题'
+              : cur.mode === 'manual' ? ' · 不影响每周/每日排期' : ' · 复习排期归零，明天重来'}
           </div>
         </div>
       )}

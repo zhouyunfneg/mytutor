@@ -26,6 +26,8 @@ INTERVALS = [1, 3, 7, 15, 30]  # 做对第 n 次后的间隔天数（封顶 30�
 BANK_CAP = 6
 SERVED_CAP = 120  # 每点只留最近 120 次出题记录，供跨天去重与最少服务优先
 WEEKLY_SIZE = 12  # 每周综合练习题量（一题一个点）
+MANUAL_SIZE = 5  # 手动生成练习每次抽几个已学点
+MANUAL_RANGES = {"yesterday": 1, "3d": 3, "7d": 7, "all": None}  # 手动练习的时间范围
 MODES = ("weekly", "daily")  # weekly=每周综合练习（默认）| daily=每日间隔复习
 
 
@@ -85,11 +87,12 @@ def _load() -> dict:
         st.setdefault("served", {})
         st.setdefault("generated_days", {})
         st.setdefault("qa", {})
+        st.setdefault("manual", {})
         if _migrate(st):
             _save(st)
         return st
     return {"bank": {}, "sched": {}, "wrong": [], "last": {}, "served": {},
-            "generated_days": {}, "qa": {}, "submitted": 0, "passed": 0}
+            "generated_days": {}, "qa": {}, "manual": {}, "submitted": 0, "passed": 0}
 
 
 def _save(st: dict) -> None:
@@ -362,6 +365,76 @@ def _weekly_info(plan: dict) -> dict:
             "items": items}
 
 
+def _manual_info(batch: dict) -> dict:
+    items = batch.get("items", [])
+    return {"created": batch.get("created"), "range": batch.get("range"),
+            "total": len(items), "done": sum(1 for i in items if i.get("done")),
+            "items": items}
+
+
+def _manual_points(st: dict, pack_id: str, rng: str) -> list[dict]:
+    """手动练习选点：只从这门语言已学完的点里挑，按学完日期倒序，最多 MANUAL_SIZE 个。
+
+    时间范围是「自然日」：昨天=昨天当天；近3天=含今天在内 3 天；近7天同理；
+    全部=所有已学点。查不到学完日期的旧点只在「全部」里出现，不猜日期。
+    """
+    if rng not in MANUAL_RANGES:
+        raise ValueError("练习范围只能是 昨天 / 近3天 / 近7天 / 全部")
+    tree = packs.load_tree(pack_id)
+    if not tree:
+        raise ValueError("语言包未就绪：先安装并生成技能树")
+    done = teach.progress(pack_id)["done"]
+    if not done:
+        raise ValueError("这门语言还没有学完的知识点，先去学习页学一个点")
+    idx = {p["id"]: p for p in teach.flatten(tree)}
+    dates = _learned_dates()
+    today = _today()
+    days = MANUAL_RANGES[rng]
+    rows = []
+    for order, point_id in enumerate(done):
+        p = idx.get(point_id)
+        if not p:
+            continue  # 技能树重生成后旧点可能已不存在
+        learned_on = dates.get(_k(pack_id, point_id)) or \
+            (st["sched"].get(_k(pack_id, point_id)) or {}).get("learned") or ""
+        if days is not None:
+            if not learned_on:
+                continue
+            try:
+                d = date.fromisoformat(learned_on)
+            except ValueError:
+                continue
+            if rng == "yesterday":
+                if d != today - timedelta(days=1):
+                    continue
+            elif d < today - timedelta(days=days - 1):
+                continue
+        rows.append((learned_on, p, order))
+    if not rows:
+        raise ValueError("这个范围里没有学完的知识点，换个范围试试")
+    rows.sort(key=lambda x: (x[0], -x[2]), reverse=True)
+    return [p for _, p, _ in rows[:MANUAL_SIZE]]
+
+
+async def manual_start(pack_id: str, rng: str) -> dict:
+    """手动生成一组巩固练习：独立于每周/每日排期，只记本组完成状态。
+
+    先把组内点选好并落盘，再立刻出第一题；其余点在做题时按需生成，避免一次等 AI 出 5 道。
+    """
+    st = _load()
+    pts = _manual_points(st, pack_id, rng)
+    batch = {"created": _iso(_today()), "range": rng,
+             "items": [{"pack_id": pack_id, "point_id": p["id"], "title": p["title"],
+                        "done": False, "result": None, "date": None} for p in pts]}
+    st.setdefault("manual", {})[pack_id] = batch
+    _save(st)
+    point = pts[0]
+    pr = await _pick_problem(st, pack_id, point)
+    _save(st)
+    return {"mode": "manual", "pack_id": pack_id, "problem": _public_pr(pr), "point": point,
+            "manual": _manual_info(batch), "qa": st.get("qa", {}).get(pr["id"], []), "sched": None}
+
+
 def _touch_wlast(st: dict, pack_id: str, point_id: str) -> None:
     e = st["sched"].get(_k(pack_id, point_id))
     if e is not None:
@@ -567,6 +640,23 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
         pack_id, point_id = pick["pack_id"], pick["point_id"]
     plan = None
     weekly_item = None
+    manual_info = None
+    if mode == "manual":
+        if not pack_id:
+            raise ValueError("先选择语言并手动生成一组练习题")
+        batch = (st.get("manual") or {}).get(pack_id)
+        if not batch or not batch.get("items"):
+            raise ValueError("先手动生成一组练习题")
+        if point_id:
+            item = next((i for i in batch["items"] if i["point_id"] == point_id), None)
+            if item is None:
+                raise ValueError("这个知识点不在手动练习里")
+        else:
+            item = next((i for i in batch["items"] if not i.get("done")), None)
+            if item is None:
+                raise ValueError("这组手动练习已经做完了，重新生成一组吧")
+        point_id = item["point_id"]
+        manual_info = _manual_info(batch)
     if mode == "weekly":
         plan = _weekly_plan(st)
         idx = _points_index()
@@ -605,6 +695,8 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
         out["weekly"] = {**_weekly_info(plan),
                          "index": plan["items"].index(weekly_item) + 1,
                          "item_done": bool(weekly_item.get("done"))}
+    if manual_info is not None:
+        out["manual"] = manual_info
     return out
 
 
@@ -643,16 +735,29 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
     st["submitted"] = st.get("submitted", 0) + 1
     plan = None
     weekly_item = None
+    manual_batch = None
+    manual_item = None
     if mode == "weekly":
         plan = _weekly_plan(st)
         weekly_item = next((i for i in plan["items"]
                             if i["pack_id"] == pack_id and i["point_id"] == pr["point_id"]), None)
+    elif mode == "manual":
+        manual_batch = (st.get("manual") or {}).get(pack_id)
+        if not manual_batch:
+            raise ValueError("这组手动练习已失效，请重新生成")
+        manual_item = next((i for i in manual_batch.get("items", [])
+                            if i["point_id"] == pr["point_id"]), None)
+        if manual_item is None:
+            raise ValueError("这道题不在当前手动练习里，请重新生成")
     if passed:
         st["passed"] = st.get("passed", 0) + 1
         if weekly_item is not None:
             # 周练习只记本周进度与「上次综合复习日」，不动每日排期：切回每日模式原进度还在。
             weekly_item.update({"done": True, "result": "pass", "date": _iso(_today())})
             _touch_wlast(st, pack_id, pr["point_id"])
+        elif manual_item is not None:
+            # 手动练习只记本组状态，不进入每周/每日排期。
+            manual_item.update({"done": True, "result": "pass", "date": _iso(_today())})
         else:
             _sched_pass(st, pack_id, pr["point_id"])
         # 同一道题可能既在待复习队列、也在错题本。无论从哪个入口做对，都消除对应错题。
@@ -667,6 +772,8 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
                "wrong_removed": removed}
         if plan is not None:
             out["weekly"] = _weekly_info(plan)
+        if manual_batch is not None:
+            out["manual"] = _manual_info(manual_batch)
         return out
     if judge["mode"] == "choice":
         hint = (await llm.chat(
@@ -690,6 +797,9 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
         # 做错也记本周已练（不卡在一道题上）：错题进错题本，下周综合练习必现。
         weekly_item.update({"done": True, "result": "fail", "date": _iso(_today())})
         _touch_wlast(st, pack_id, pr["point_id"])
+    elif manual_item is not None:
+        # 手动练习做错同样只记本组，错题照常进错题本，不动排期。
+        manual_item.update({"done": True, "result": "fail", "date": _iso(_today())})
     else:
         _sched_fail(st, pack_id, pr["point_id"])
     _save(st)
@@ -698,6 +808,8 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
            "sched": _sched_view(st, pack_id, pr["point_id"])}
     if plan is not None:
         out["weekly"] = _weekly_info(plan)
+    if manual_batch is not None:
+        out["manual"] = _manual_info(manual_batch)
     return out
 
 
@@ -801,7 +913,11 @@ def overview() -> dict:
     weekly["empty"] = not st["sched"]
     weekly["complete"] = (not any(not i.get("done") for i in plan["items"])
                           and not weekly["can_assign"] and not weekly["empty"])
+    manuals = {}
+    for pid, batch in (st.get("manual") or {}).items():
+        if packs.load_tree(pid):
+            manuals[pid] = _manual_info(batch)
     return {"due": dues, "due_count": len(dues), "wrong_count": len(st["wrong"]),
             "review_total": len(st["sched"]),
             "submitted": st.get("submitted", 0), "passed": st.get("passed", 0),
-            "packs": packs_out, "mode": mode(), "weekly": weekly}
+            "packs": packs_out, "mode": mode(), "weekly": weekly, "manual": manuals}
