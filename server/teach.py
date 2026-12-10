@@ -574,15 +574,15 @@ async def new_problem(pack_id: str) -> dict:
 
 
 async def ask(pack_id: str, question: str) -> dict:
-    """像老师一样答疑：讲解/出题/纠错/巩固阶段都可问，只围绕当前点，简洁，不灌输相邻点。
+    """像老师一样答疑：讲解/出题/纠错/巩固/过关后都可问，只围绕当前点，简洁，不灌输相邻点。
 
-    做题阶段追加"不给本题答案/判题断言"锁，并把当前题面/纠错提示/运行结果喂给模型作上下文
+    做题阶段与过关后追加"不给本题答案/判题断言"锁，并把当前题面/纠错提示/运行结果喂给模型作上下文
     （不喂 judge/append，防判题泄漏）。问答存进会话 qa（最多留 8 轮），跨阶段保留、start 新点清空。
     """
     s = load_session(pack_id)
     step = (s or {}).get("step")
-    if step not in ("explain", "exercise", "correcting", "consolidate", "consolidate_correcting"):
-        raise ValueError("提问只在讲解/出题/纠错/巩固阶段可用")
+    if step not in ("explain", "exercise", "correcting", "consolidate", "consolidate_correcting", "point_done"):
+        raise ValueError("提问只在讲解/出题/纠错/巩固/过关后可用")
     q = (question or "").strip()
     if not q:
         raise ValueError("问题不能为空")
@@ -600,6 +600,10 @@ async def ask(pack_id: str, question: str) -> dict:
         parts = []
         if ex and ex.get("task"):
             parts.append(f"{'巩固变式题' if is_cons else '动手小题'}：{ex['task']}")
+        if step == "point_done":
+            parts.insert(0, "本点已完成：原题与变式题都判对，学习者过关后还有疑问。")
+            if (s.get("consolidate") or {}).get("task"):
+                parts.append(f"巩固变式题：{s['consolidate']['task']}")
         if step in ("correcting", "consolidate_correcting"):
             if s.get("hint"):
                 parts.append(f"已给纠错提示：{s['hint']}")

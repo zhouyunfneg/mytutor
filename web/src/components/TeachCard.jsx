@@ -14,6 +14,7 @@ const QA_STEP_LABEL = {
   correcting: '纠错时问过',
   consolidate: '巩固时问过',
   consolidate_correcting: '巩固时问过',
+  point_done: '过关后问过',
 };
 const STEP_IDX = {
   explain: 0,
@@ -165,8 +166,8 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
   const isChoice = ex?.judge?.mode === 'choice';
   const isCorrecting = s.step === 'correcting' || s.step === 'consolidate_correcting';
   const inTask = !review && ['exercise', 'consolidate', 'correcting', 'consolidate_correcting'].includes(s.step);
-  // 复习模式只读：不提问、不判题、不推进；讲解 + 做题阶段才可问老师。
-  const askable = !review && (s.step === 'explain' || inTask);
+  // 复习模式只读：不提问、不判题、不推进；讲解 + 做题阶段 + 过关后都可问老师。
+  const askable = !review && (s.step === 'explain' || inTask || s.step === 'point_done');
   // 有问答（或正在提问）才出现问答页签；否则正文直接渲染内容，不加空页签噪音
   const qaVisible = askable && (qaCount > 0 || !!pendingQ);
   // 做题诸阶段始终提供「题目 / 回看讲解」；有问答时再追加「问老师」
@@ -345,7 +346,7 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
         onClick={() => setBodyTab('content')}
         className={`pb-2 text-[13px] border-b-2 transition-colors ${tab === 'content' ? 'border-cinnabar text-ink font-medium' : 'border-transparent text-ink-faint hover:text-ink-soft'}`}
       >
-        {inTask ? '题目' : '讲解'}
+        {inTask ? '题目' : s.step === 'point_done' ? '完成' : '讲解'}
       </button>
       {canReviewExplain && (
         <button
@@ -584,7 +585,7 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
               ref={taRef}
               rows={1}
               className="field flex-1 resize-none text-[14px] leading-6 overflow-y-hidden"
-              placeholder={inTask ? '做题卡住了？问老师…' : '对这个点有疑问？问老师…'}
+              placeholder={inTask ? '做题卡住了？问老师…' : s.step === 'point_done' ? '做完题还有疑问？问老师…' : '对这个点有疑问？问老师…'}
               value={question}
               disabled={asking}
               onChange={(e) => setQuestion(e.target.value)}
@@ -605,7 +606,7 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
       {actions && (
         <div className={`shrink-0 flex items-center ${askable ? (isMobile ? 'pt-2' : 'pt-3') : `border-t border-line/60 ${isMobile ? 'pt-3' : 'pt-4'}`}`}>
           {actions}
-          {askable && <span className="ml-3 text-[11px] text-ink-faint">{s.step === 'explain' ? '问完再出题' : '问完再提交'}</span>}
+          {askable && <span className="ml-3 text-[11px] text-ink-faint">{s.step === 'explain' ? '问完再出题' : s.step === 'point_done' ? '问完再点下一个' : '问完再提交'}</span>}
         </div>
       )}
     </div>
