@@ -425,11 +425,14 @@ async def manual_start(pack_id: str, rng: str) -> dict:
     pts = _manual_points(st, pack_id, rng)
     batch = {"created": _iso(_today()), "range": rng,
              "items": [{"pack_id": pack_id, "point_id": p["id"], "title": p["title"],
-                        "done": False, "result": None, "date": None} for p in pts]}
+                        "problem_id": None, "done": False, "result": None, "date": None}
+                       for p in pts]}
     st.setdefault("manual", {})[pack_id] = batch
     _save(st)
     point = pts[0]
-    pr = await _pick_problem(st, pack_id, point)
+    # 新组必须出全新题：手动练习不沿用题库里上一组做过的题。
+    pr = await _pick_problem(st, pack_id, point, force_new=True)
+    batch["items"][0]["problem_id"] = pr["id"]
     _save(st)
     return {"mode": "manual", "pack_id": pack_id, "problem": _public_pr(pr), "point": point,
             "manual": _manual_info(batch), "qa": st.get("qa", {}).get(pr["id"], []), "sched": None}
@@ -641,6 +644,7 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
     plan = None
     weekly_item = None
     manual_info = None
+    manual_item = None
     if mode == "manual":
         if not pack_id:
             raise ValueError("先选择语言并手动生成一组练习题")
@@ -656,6 +660,7 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
             if item is None:
                 raise ValueError("这组手动练习已经做完了，重新生成一组吧")
         point_id = item["point_id"]
+        manual_item = item
         manual_info = _manual_info(batch)
     if mode == "weekly":
         plan = _weekly_plan(st)
@@ -684,7 +689,16 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
     point = teach.find_point(tree, point_id)
     if not point:
         raise ValueError(f"技能树里没有点 {point_id}")
-    pr = await _pick_problem(st, pack_id, point, force_new=force_new, variant_of=variant_of)
+    if manual_item is not None:
+        # 同一组里回到某个点：复用该点已经发过的题；换题或首次打开才生成全新题。
+        pr = None
+        if not force_new and manual_item.get("problem_id"):
+            pr = _find_problem(st, pack_id, manual_item["problem_id"])
+        if pr is None:
+            pr = await _pick_problem(st, pack_id, point, force_new=True, variant_of=variant_of)
+        manual_item["problem_id"] = pr["id"]
+    else:
+        pr = await _pick_problem(st, pack_id, point, force_new=force_new, variant_of=variant_of)
     if weekly_item is not None:
         weekly_item["problem_id"] = pr["id"]
     _save(st)
