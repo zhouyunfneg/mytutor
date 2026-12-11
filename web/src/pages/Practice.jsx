@@ -240,7 +240,7 @@ export default function Practice() {
   const stats = weeklyMode ? (
     <>
       <Stat n={weekly ? `${weekly.done}/${weekly.capacity}` : '…'} label="本周综合练习" tone="text-pine" />
-      <Stat n={ov?.wrong_count ?? '…'} label="错题本" tone={ov?.wrong_count > 0 ? 'text-cinnabar' : undefined} />
+      <Stat n={ov?.submitted ?? '…'} label="总练习" tone="text-pine" />
     </>
   ) : (
     <>
@@ -548,9 +548,11 @@ export default function Practice() {
           <button className="btn-ghost text-xs px-3 py-1.5" onClick={() => setInject({ lang: lockLang || 'python', code: cur.problem.starter, n: Date.now() })}>载入起始代码</button>
         )}
         {cur.mode !== 'wrong' && (
-          <button className="btn-ghost text-xs px-3 py-1.5" disabled={busy === 'next'} onClick={() => (cur.mode === 'manual'
-            ? next('manual', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true })
-            : next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true }))}>
+          <button className="btn-ghost text-xs px-3 py-1.5" disabled={busy === 'next'} onClick={() => (cur.mode === 'weekly'
+            ? next('weekly', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true })
+            : cur.mode === 'manual'
+              ? next('manual', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true })
+              : next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true }))}>
             {busy === 'next' ? '出题中…' : '换一题'}
           </button>
         )}
@@ -568,9 +570,11 @@ export default function Practice() {
             {verdict.wrong_removed && <span className="text-pine ml-2">· 已从错题本消除</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-2">
-            <button className="btn-ink text-xs px-4 py-1.5" disabled={busy === 'next'} onClick={() => (cur.mode === 'manual'
-              ? next('manual', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })
-              : next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task }))}>
+            <button className="btn-ink text-xs px-4 py-1.5" disabled={busy === 'next'} onClick={() => (cur.mode === 'weekly'
+              ? next('weekly', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })
+              : cur.mode === 'manual'
+                ? next('manual', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task })
+                : next('point', { pack_id: cur.pack_id, point_id: cur.point.id, force_new: true, variant_of: cur.problem.task }))}>
               {busy === 'next' ? '变形中…' : '再练一题 →'}
             </button>
             <button

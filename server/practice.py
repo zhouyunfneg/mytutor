@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import random
 import uuid
 from datetime import date, timedelta
 
@@ -29,6 +30,41 @@ WEEKLY_SIZE = 12  # 每周综合练习题量（一题一个点）
 MANUAL_SIZE = 5  # 手动生成练习每次抽几个已学点
 MANUAL_RANGES = {"yesterday": 1, "3d": 3, "7d": 7, "all": None}  # 手动练习的时间范围
 MODES = ("weekly", "daily")  # weekly=每周综合练习（默认）| daily=每日间隔复习
+
+# 出题多样性：每次生成必须落在一种具体题型与一个认知层次上，不能只换数字。
+# 方法参考（只借规则，不搬原文）：
+# - Jane Street agent-skills/socratic-tutor（MIT）：一次只考一个认知动作，掌握要有独立证据；
+# - dmccreary/ibook-skills quiz-generator（CC BY-NC 4.0）：按 Bloom 层次对齐、重视干扰项质量。
+HANDS_ON_STYLES = {
+    "apply": "应用题：换一个真实小场景，用这个知识点写代码解决问题",
+    "predict": "预测题：给一小段会用到该知识点的代码，让学习者判断并打印运行结果",
+    "debug": "排错题：给一段有 1 处典型错误的代码，让学习者找出并改对",
+    "complete": "补全题：给半成品代码，留 1~2 个关键空让学习者补全",
+    "rewrite": "改写题：用另一种等价写法实现同样结果",
+    "design": "设计题：把这个知识点放进一个两步小任务里完成",
+}
+CHOICE_STYLES = {
+    "judge": "判断题：给两种说法，判断对错",
+    "single": "单选题：给 3~4 个选项选一个",
+    "find_error": "找错题：给一段代码或说法，选出错在哪",
+    "predict": "预测题：给一个表达式或小段代码，选出运行结果",
+    "scenario": "场景题：给一个真实场景，选出应该怎么做",
+    "compare": "对比题：比较两种说法或写法，选出正确的一项",
+}
+BLOOM_LEVELS = ("理解", "应用", "分析", "应用", "综合")
+STYLE_BLOOMS = {
+    "apply": ("应用", "分析"),
+    "predict": ("分析", "应用"),
+    "debug": ("分析",),
+    "complete": ("理解", "应用"),
+    "rewrite": ("应用", "综合"),
+    "design": ("综合",),
+    "judge": ("理解", "分析"),
+    "single": ("理解", "应用"),
+    "find_error": ("分析",),
+    "scenario": ("应用", "分析"),
+    "compare": ("分析",),
+}
 
 
 def _k(pack_id: str, point_id: str) -> str:
@@ -109,7 +145,7 @@ def _iso(d: date) -> str:
 
 
 # ── prompt ───────────────────────────────────────────────────────────
-VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：换场景或换数据）。
+VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：{style_label}，认知层次：{bloom}）。
 
 知识点：{title}
 目标：{goal}
@@ -120,7 +156,16 @@ VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：
 {{"task": "题面，中文，≤120字，说清要写什么代码", "starter": "给学习者的起始代码（可为空字符串）", "judge": {judge_schema}}}
 {judge_rules}
 题目只考当前这一个知识点，只用这个点教过的语法，绝不引入没学过的内容；5 分钟内能做完，不引入新知识点。
-避免同质化：换一个具体生活或工作场景，换数据与变量名；不要只替换数字。若已出过列表题，至少改变任务类型（补全、排错、预测结果、写小程序之一）。"""
+本题必须采用「{style_label}」这种题型，认知层次是「{bloom}」。不能只换数字、变量名或场景名；题目要真正考察对应的认知动作：
+- 应用题：换一个真实小场景，让学习者用该知识点写代码解决问题。
+- 预测题：给一小段会用到该知识点的代码，让学习者判断并把运行结果打印出来（判题只比较输出）。
+- 排错题：给一段有 1 处典型错误的代码，让学习者找出并改对。
+- 补全题：给半成品代码，留 1~2 个关键空让学习者补全。
+- 改写题：要求用另一种等价写法实现同样结果。
+- 设计题：把该知识点放进一个两步小任务里完成。
+题面必须让学习者动手做、判断或改错，不能只是复述概念；starter 要与题型匹配（排错题给错误代码、补全题给骨架）。
+认知层次「{bloom}」用来控制思考深度：理解=判断或说清为什么，应用=在新场景动手，分析=找错/对比/预测，综合=把两步组合成一个小任务。
+避免同质化：不要重复已出题的结构；若已有同类题，换认知动作，而不是只换例子。"""
 
 CAUSE_PROMPT = """学习者这道题做错了。用一句话点出他错在哪（错因，不是提示）。
 
@@ -149,7 +194,7 @@ PRACTICE_ASK_PROMPT = """当前微知识点：{title}
 像老师一样直接解答这个问题。"""
 
 # 概念点的变式练习同样走选择/判断（与教学循环同一规则），answer 只留服务端
-CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断题（变式：换场景或换问法）。
+CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断题（变式：{style_label}，认知层次：{bloom}）。
 
 知识点：{title}
 目标：{goal}
@@ -159,7 +204,16 @@ CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断�
 {{"task": "题干，中文，≤120字", "starter": "", "judge": {judge_schema}}}
 要求：只考这个点讲过的概念，绝不出现没学过的语法或 API；判断 2 选项、单选 3~4 选项；
 answer 为正确下标（从 0 开始）；干扰项用新手常见误解；每条选项≤40字；5 分钟内能做完。
-避免同质化：换场景、换问法，不要只替换题面里的名词；可交替使用单选、判断、找错、预测结果。"""
+本题必须采用「{style_label}」，认知层次「{bloom}」：
+- 判断题：给两种说法，判断对错。
+- 单选题：给 3~4 个选项选一个。
+- 找错题：题干给一段代码或说法，问错在哪。
+- 预测题：给表达式或小段代码，问运行结果。
+- 场景题：给真实场景，问应该怎么做。
+- 对比题：比较两种说法或写法，选出正确的一项。
+干扰项必须用新手常见误解，不能靠字面反义凑数；正确选项不要总放在同一位置。
+认知层次「{bloom}」用来控制思考深度：理解=判断或说清为什么，应用=把概念放进场景，分析=找错/对比/推断。
+避免同质化：不要只替换题面里的名词；换的是认知动作或场景，而不是同一个问法。"""
 
 
 def _public_pr(pr: dict) -> dict:
@@ -349,9 +403,11 @@ def _weekly_assign(st: dict, plan: dict, idx: dict[str, dict[str, dict]]) -> dic
         return None
     e = cands[0]
     p = idx[e["pack_id"]][e["point_id"]]
+    stl = _style_for_point(e["pack_id"], p, plan["items"])
     item = {"pack_id": e["pack_id"], "point_id": e["point_id"],
             "title": p["title"], "goal": p["goal"],
             "pack_name": packs.PACKS.get(e["pack_id"], {}).get("name", e["pack_id"]),
+            "style": stl["style"], "bloom": stl["bloom"],
             "problem_id": None, "done": False, "result": None, "date": None}
     plan["items"].append(item)
     return item
@@ -370,6 +426,20 @@ def _manual_info(batch: dict) -> dict:
     return {"created": batch.get("created"), "range": batch.get("range"),
             "total": len(items), "done": sum(1 for i in items if i.get("done")),
             "items": items}
+
+
+def reset_week() -> dict:
+    """清空本周周练计划（只清当前自然周），下次从「开始本周练习」按新规则重新派题。
+
+    只清计划，不动错题本、每日排期与题库缓存；上一周的计划保留，供「上周做错的点」继续出现。
+    """
+    st = _load()
+    wk = _week_key(_today())
+    plans = st.setdefault("weekly", {})
+    old = plans.pop(wk, None)
+    _save(st)
+    return {"week": wk, "cleared": bool(old),
+            "items": len((old or {}).get("items", []))}
 
 
 def _manual_points(st: dict, pack_id: str, rng: str) -> list[dict]:
@@ -412,26 +482,61 @@ def _manual_points(st: dict, pack_id: str, rng: str) -> list[dict]:
         rows.append((learned_on, p, order))
     if not rows:
         raise ValueError("这个范围里没有学完的知识点，换个范围试试")
-    rows.sort(key=lambda x: (x[0], -x[2]), reverse=True)
-    return [p for _, p, _ in rows[:MANUAL_SIZE]]
+    picked = random.sample(rows, min(MANUAL_SIZE, len(rows)))
+    return [p for _, p, _ in picked]
+
+
+def _manual_styles(points: list[dict], pack_id: str) -> list[dict]:
+    """给一组点分配题型与认知层次：同一组里尽量不重复题型，概念点与动手点分开轮换。"""
+    used_hand: list[str] = []
+    used_choice: list[str] = []
+    out = []
+    for p in points:
+        if curriculum.is_concept(pack_id, p["id"]):
+            pool, used = CHOICE_STYLES, used_choice
+        else:
+            pool, used = HANDS_ON_STYLES, used_hand
+        avail = [k for k in pool if k not in used] or list(pool)
+        style = random.choice(avail)
+        used.append(style)
+        out.append({"style": style, "bloom": random.choice(STYLE_BLOOMS.get(style, BLOOM_LEVELS))})
+    return out
+
+
+def _style_for_point(pack_id: str, point: dict, items: list[dict] | None = None) -> dict:
+    """周练习用：按已派题目里各题型的次数，挑当前用得最少的题型，让一周的题尽量不重样。"""
+    concept = curriculum.is_concept(pack_id, point["id"])
+    pool = CHOICE_STYLES if concept else HANDS_ON_STYLES
+    counts = {k: 0 for k in pool}
+    for it in items or []:
+        style = it.get("style")
+        if style in counts:
+            counts[style] += 1
+    fewest = min(counts.values())
+    style = random.choice([k for k, n in counts.items() if n == fewest])
+    return {"style": style, "bloom": random.choice(STYLE_BLOOMS.get(style, BLOOM_LEVELS))}
 
 
 async def manual_start(pack_id: str, rng: str) -> dict:
     """手动生成一组巩固练习：独立于每周/每日排期，只记本组完成状态。
 
-    先把组内点选好并落盘，再立刻出第一题；其余点在做题时按需生成，避免一次等 AI 出 5 道。
+    范围内随机抽点，再给每个点分配不同题型与认知层次；先把组内点选好并落盘，
+    再立刻出第一题；其余点在做题时按需生成，避免一次等 AI 出 5 道。
     """
     st = _load()
     pts = _manual_points(st, pack_id, rng)
+    styles = _manual_styles(pts, pack_id)
     batch = {"created": _iso(_today()), "range": rng,
              "items": [{"pack_id": pack_id, "point_id": p["id"], "title": p["title"],
-                        "problem_id": None, "done": False, "result": None, "date": None}
-                       for p in pts]}
+                        "problem_id": None, "style": stl["style"], "bloom": stl["bloom"],
+                        "done": False, "result": None, "date": None}
+                       for p, stl in zip(pts, styles)]}
     st.setdefault("manual", {})[pack_id] = batch
     _save(st)
     point = pts[0]
     # 新组必须出全新题：手动练习不沿用题库里上一组做过的题。
-    pr = await _pick_problem(st, pack_id, point, force_new=True)
+    pr = await _pick_problem(st, pack_id, point, force_new=True,
+                             style=batch["items"][0]["style"], bloom=batch["items"][0]["bloom"])
     batch["items"][0]["problem_id"] = pr["id"]
     _save(st)
     return {"mode": "manual", "pack_id": pack_id, "problem": _public_pr(pr), "point": point,
@@ -452,7 +557,15 @@ def _sched_view(st: dict, pack_id: str, point_id: str) -> dict | None:
 
 
 # ── 题库 ──────────────────────────────────────────────────────────────
-async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str | None = None) -> dict:
+async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str | None = None,
+                    style: str | None = None, bloom: str | None = None) -> dict:
+    concept = curriculum.is_concept(pack_id, point["id"])
+    pool = CHOICE_STYLES if concept else HANDS_ON_STYLES
+    if style not in pool:
+        style = random.choice(list(pool))
+    if bloom not in BLOOM_LEVELS:
+        bloom = random.choice(STYLE_BLOOMS.get(style, BLOOM_LEVELS))
+    style_label = pool[style]
     seen = {t.strip() for t in avoid if t}
     pr = None
     for attempt in range(2):
@@ -461,15 +574,17 @@ async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str
                     if variant_of else "")
         if attempt:
             base_txt += "\n上一版题面与已有题完全相同，必须换数据、场景或问法，不能再一样。"
-        if curriculum.is_concept(pack_id, point["id"]):
+        if concept:
             pr = await teach._gen_choice(CHOICE_VARIANT_PROMPT.format(
                 title=point["title"], goal=point["goal"], avoid=avoid_txt, base=base_txt,
+                style_label=style_label, bloom=bloom,
                 judge_schema=teach.CHOICE_SCHEMA), temperature=0.7)
         else:
             desc, schema, _ = teach._judge_spec(pack_id)
             raw = await llm.chat(
                 [{"role": "user", "content": VARIANT_PROMPT.format(
                     title=point["title"], goal=point["goal"], avoid=avoid_txt, base=base_txt,
+                    style_label=style_label, bloom=bloom,
                     judge_desc=desc, judge_schema=schema, judge_rules=teach.judge_rules(pack_id))}],
                 temperature=0.7,
                 max_tokens=1500,
@@ -482,11 +597,13 @@ async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str
     if (pr.get("task") or "").strip() in seen:
         raise RuntimeError("变形题题面与原题重复")
     return {"id": "pr" + uuid.uuid4().hex[:8], "pack_id": pack_id, "point_id": point["id"],
-            "task": pr["task"], "starter": pr.get("starter", ""), "judge": pr["judge"]}
+            "task": pr["task"], "starter": pr.get("starter", ""), "judge": pr["judge"],
+            "style": style, "bloom": bloom}
 
 
 async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = False,
-                       variant_of: str | None = None) -> dict:
+                       variant_of: str | None = None, style: str | None = None,
+                       bloom: str | None = None) -> dict:
     """跨天优先没做过的题；同一天最多生成一次，生成失败回退已有题。
 
     served 同时充当服务计数与当日去重表：优先取今天没出现过、累计服务最少的题。
@@ -527,7 +644,8 @@ async def _pick_problem(st: dict, pack_id: str, point: dict, force_new: bool = F
         should_generate = all(last_seen.get(x["id"], today) < today for x in available)
     if should_generate:
         try:
-            pr = await _generate(pack_id, point, [x["task"] for x in bank], variant_of=variant_of)
+            pr = await _generate(pack_id, point, [x["task"] for x in bank],
+                                 variant_of=variant_of, style=style, bloom=bloom)
             bank.append(pr)
             st["bank"][key] = bank[-BANK_CAP:]
             st["generated_days"][key] = today
@@ -689,18 +807,30 @@ async def next_problem(mode: str, pack_id: str | None = None, point_id: str | No
     point = teach.find_point(tree, point_id)
     if not point:
         raise ValueError(f"技能树里没有点 {point_id}")
+    if weekly_item is not None and not weekly_item.get("style"):
+        # 旧周计划没有题型字段：按已派题目补齐，后续都走同一套题型出题。
+        weekly_item.update(_style_for_point(
+            pack_id, point, [i for i in plan["items"] if i is not weekly_item]))
     if manual_item is not None:
         # 同一组里回到某个点：复用该点已经发过的题；换题或首次打开才生成全新题。
         pr = None
         if not force_new and manual_item.get("problem_id"):
             pr = _find_problem(st, pack_id, manual_item["problem_id"])
         if pr is None:
-            pr = await _pick_problem(st, pack_id, point, force_new=True, variant_of=variant_of)
+            pr = await _pick_problem(st, pack_id, point, force_new=True, variant_of=variant_of,
+                                     style=manual_item.get("style"), bloom=manual_item.get("bloom"))
         manual_item["problem_id"] = pr["id"]
+    elif weekly_item is not None:
+        # 周练习同样按分配到的题型生成；同一条目重进复用当前题，不做无谓重生成。
+        pr = None
+        if not force_new and weekly_item.get("problem_id"):
+            pr = _find_problem(st, pack_id, weekly_item["problem_id"])
+        if pr is None:
+            pr = await _pick_problem(st, pack_id, point, force_new=True, variant_of=variant_of,
+                                     style=weekly_item.get("style"), bloom=weekly_item.get("bloom"))
+        weekly_item["problem_id"] = pr["id"]
     else:
         pr = await _pick_problem(st, pack_id, point, force_new=force_new, variant_of=variant_of)
-    if weekly_item is not None:
-        weekly_item["problem_id"] = pr["id"]
     _save(st)
     out = {"mode": mode, "problem": _public_pr(pr), "point": point, "pack_id": pack_id,
            "sched": _sched_view(st, pack_id, point_id),
@@ -747,6 +877,8 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
         passed = bool(verdict.get("pass"))
         output = verdict.get("hint", "")
     st["submitted"] = st.get("submitted", 0) + 1
+    by_pack = st.setdefault("submitted_by_pack", {})
+    by_pack[pack_id] = by_pack.get(pack_id, 0) + 1
     plan = None
     weekly_item = None
     manual_batch = None
@@ -918,7 +1050,8 @@ def overview() -> dict:
         packs_out.append({"id": pid, "name": meta["name"], "total": len(pts),
                           "learned": len(learned), "registered": len(registered),
                           "due": sum(1 for d in dues if d["pack_id"] == pid),
-                          "wrong": sum(1 for w in st["wrong"] if w["pack_id"] == pid)})
+                          "wrong": sum(1 for w in st["wrong"] if w["pack_id"] == pid),
+                          "submitted": (st.get("submitted_by_pack") or {}).get(pid, 0)})
     plan = _weekly_plan(st)
     weekly = _weekly_info(plan)
     # 还有名额、也还有可派的点，才算「本周还能继续做」；一个点都没学完时不算完成。

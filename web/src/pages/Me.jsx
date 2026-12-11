@@ -162,6 +162,51 @@ function PackDistribution({ packs }) {
   );
 }
 
+function PracticeStats({ stats }) {
+  if (!stats) return null;
+  const packs = [...(stats.packs || [])]
+    .sort((a, b) => (b.submitted || 0) - (a.submitted || 0) || a.name.localeCompare(b.name));
+  const max = Math.max(1, ...packs.map((p) => p.submitted || 0));
+  return (
+    <div className="paper-card p-5 fade-up">
+      <div className="flex items-baseline justify-between gap-3 mb-3">
+        <h2 className="font-display text-base font-bold">练习统计</h2>
+        <span className="text-[11px] text-ink-faint">按提交次数统计</span>
+      </div>
+      <div className="flex items-end gap-7 mb-5">
+        <div>
+          <div className="font-display text-2xl font-bold text-pine-deep">{stats.submitted || 0}</div>
+          <div className="text-[10px] text-ink-faint mt-1">总练习</div>
+        </div>
+        <div>
+          <div className="font-display text-xl font-bold text-ink">{stats.passed || 0}</div>
+          <div className="text-[10px] text-ink-faint mt-1">做对</div>
+        </div>
+      </div>
+      {packs.length === 0 ? (
+        <p className="text-xs text-ink-faint">还没有可统计的语言包。</p>
+      ) : (
+        <div className="flex flex-col gap-2.5">
+          {packs.map((p) => (
+            <div key={p.id}>
+              <div className="flex items-baseline justify-between gap-3 text-xs mb-1">
+                <span className="font-medium truncate">{p.name}</span>
+                <span className="text-ink-faint font-mono shrink-0">{p.submitted || 0} 题</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-paper-deep overflow-hidden">
+                <div className="h-full rounded-full bg-pine/70" style={{ width: `${p.submitted ? Math.max(2, p.submitted * 100 / max) : 0}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="text-[10px] text-ink-faint mt-3 leading-relaxed">
+        总数沿用已有提交记录；按语言拆分的数量从本次更新后开始累计。
+      </p>
+    </div>
+  );
+}
+
 const PACES = [
   { id: 'weekly', title: '每周综合练习', desc: '每周最多 12 道，一题一个知识点；本周新学的优先，不足再补最久没复习的旧点。' },
   { id: 'daily', title: '每日复习', desc: '按 1→3→7→15→30 天排期，做错明天重来；题量多，记得牢。' },
@@ -170,6 +215,7 @@ const PACES = [
 export default function Me() {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
+  const [pstats, setPstats] = useState(null);
   const [err, setErr] = useState('');
   const [pace, setPace] = useState(null);
   const [paceBusy, setPaceBusy] = useState(false);
@@ -197,20 +243,27 @@ export default function Me() {
   };
 
   const load = useCallback(async () => {
-    try {
-      setData(await api.get('/api/activity/summary'));
+    const [a, p] = await Promise.allSettled([
+      api.get('/api/activity/summary'),
+      api.get('/api/practice/overview'),
+    ]);
+    if (a.status === 'fulfilled') {
+      setData(a.value);
       setErr('');
-    } catch (e) {
-      setErr(String(e.message || e));
+    } else {
+      setErr(String(a.reason?.message || a.reason));
     }
+    if (p.status === 'fulfilled') setPstats(p.value);
   }, []);
 
   useEffect(() => {
     load();
     window.addEventListener('mytutor:activity', load);
+    window.addEventListener('mytutor:practice', load);
     const timer = setInterval(load, 60_000);
     return () => {
       window.removeEventListener('mytutor:activity', load);
+      window.removeEventListener('mytutor:practice', load);
       clearInterval(timer);
     };
   }, [load]);
@@ -256,6 +309,8 @@ export default function Me() {
           <StatCard label="累计学习" value={fmtDuration(data.total_seconds)} tone="text-pine-deep" note={data.total_seconds ? '所有已记录的有效学习' : '还没有学习记录'} />
           <StatCard label="连续学习" value={`${data.streak_days} 天`} note="每天满 1 分钟记一个学习日" />
         </div>
+
+        <PracticeStats stats={pstats} />
 
         <div className="paper-card p-5 fade-up">
           <div className="flex items-baseline justify-between gap-3 mb-1">
