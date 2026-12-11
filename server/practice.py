@@ -147,6 +147,7 @@ def _iso(d: date) -> str:
 # ── prompt ───────────────────────────────────────────────────────────
 VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：{style_label}，认知层次：{bloom}）。
 
+目标语言：{lang}
 知识点：{title}
 目标：{goal}
 {avoid}{base}
@@ -156,14 +157,15 @@ VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：
 {{"task": "题面，中文，≤120字，说清要写什么代码", "starter": "给学习者的起始代码（可为空字符串）", "judge": {judge_schema}}}
 {judge_rules}
 题目只考当前这一个知识点，只用这个点教过的语法，绝不引入没学过的内容；5 分钟内能做完，不引入新知识点。
+题面、starter、judge 必须全部使用{lang}，禁止混入其他语言的语句：例如 JavaScript 题里不能出现 print(...)、try:、def、import；Python 题里不能出现 console.log、let/const、=>。
 本题必须采用「{style_label}」这种题型，认知层次是「{bloom}」。不能只换数字、变量名或场景名；题目要真正考察对应的认知动作：
-- 应用题：换一个真实小场景，让学习者用该知识点写代码解决问题。
-- 预测题：给一小段会用到该知识点的代码，让学习者判断并把运行结果打印出来（判题只比较输出）。
-- 排错题：给一段有 1 处典型错误的代码，让学习者找出并改对。
-- 补全题：给半成品代码，留 1~2 个关键空让学习者补全。
-- 改写题：要求用另一种等价写法实现同样结果。
-- 设计题：把该知识点放进一个两步小任务里完成。
-题面必须让学习者动手做、判断或改错，不能只是复述概念；starter 要与题型匹配（排错题给错误代码、补全题给骨架）。
+- 应用题：换一个真实小场景，让学习者用该知识点写代码解决问题；starter 只能是骨架或空。
+- 预测题：把要预测的代码写在题面里，starter 留空，让学习者把预测结果打印出来（判题只比较输出）。
+- 排错题：给一段**确实有 1 处错误**的代码；这段代码不能直接通过判题，否则等于送答案。
+- 补全题：给半成品代码，留 1~2 个关键空让学习者补全；starter 不能已经能通过判题。
+- 改写题：首行给原始写法，starter 可以放原始代码，让学习者改写成等价形式。
+- 设计题：把该知识点放进一个两步小任务里；starter 只能是骨架或空。
+题面必须让学习者动手做、判断或改错，不能只是复述概念。
 认知层次「{bloom}」用来控制思考深度：理解=判断或说清为什么，应用=在新场景动手，分析=找错/对比/预测，综合=把两步组合成一个小任务。
 避免同质化：不要重复已出题的结构；若已有同类题，换认知动作，而不是只换例子。"""
 
@@ -196,6 +198,7 @@ PRACTICE_ASK_PROMPT = """当前微知识点：{title}
 # 概念点的变式练习同样走选择/判断（与教学循环同一规则），answer 只留服务端
 CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断题（变式：{style_label}，认知层次：{bloom}）。
 
+目标语言：{lang}
 知识点：{title}
 目标：{goal}
 {avoid}{base}
@@ -204,6 +207,7 @@ CHOICE_VARIANT_PROMPT = """为下面的微知识点出 1 道选择题或判断�
 {{"task": "题干，中文，≤120字", "starter": "", "judge": {judge_schema}}}
 要求：只考这个点讲过的概念，绝不出现没学过的语法或 API；判断 2 选项、单选 3~4 选项；
 answer 为正确下标（从 0 开始）；干扰项用新手常见误解；每条选项≤40字；5 分钟内能做完。
+题干里如果出现代码，必须使用{lang}，不能混入其他语言。
 本题必须采用「{style_label}」，认知层次「{bloom}」：
 - 判断题：给两种说法，判断对错。
 - 单选题：给 3~4 个选项选一个。
@@ -557,6 +561,73 @@ def _sched_view(st: dict, pack_id: str, point_id: str) -> dict | None:
 
 
 # ── 题库 ──────────────────────────────────────────────────────────────
+def _judge_append_ok(lang_key: str, append: str) -> bool:
+    """判题代码必须用目标语言：防止 JS 题里混进 Python 的 try:/print。"""
+    if not append or "ALL_PASS" not in append:
+        return False
+    if lang_key in ("javascript", "typescript"):
+        bad = ("try:", "except ", "def ", "print(", "elif ", "import ")
+        return not any(b in append for b in bad) and "console.log" in append
+    if lang_key == "python":
+        bad = ("console.log", "let ", "const ", "=>", "function ")
+        return not any(b in append for b in bad) and "print(" in append
+    if lang_key in ("c", "cpp"):
+        return ("printf" in append or "puts" in append or "std::cout" in append or "cout" in append) \
+            and "console.log" not in append
+    if lang_key == "go":
+        return "fmt." in append
+    if lang_key == "rust":
+        return "println!" in append
+    if lang_key == "csharp":
+        return "Console.WriteLine" in append
+    return True
+
+
+def _starter_lang_ok(lang_key: str, starter: str) -> bool:
+    if not starter:
+        return True
+    if lang_key in ("javascript", "typescript"):
+        bad = ("try:", "except ", "def ", "print(", "elif ")
+        return not any(b in starter for b in bad)
+    if lang_key == "python":
+        bad = ("console.log", "let ", "const ", "=>", "function ")
+        return not any(b in starter for b in bad)
+    if lang_key in ("c", "cpp", "csharp", "go", "rust"):
+        bad = ("console.log", "try:", "def ", "print(")
+        return not any(b in starter for b in bad)
+    return True
+
+
+async def _valid_generated(pack_id: str, pr: dict, style: str, lang_key: str) -> bool:
+    """出题后校验：判题语言不能错；starter 不能已经能通过判题（那等于送答案）。"""
+    judge = pr.get("judge") or {}
+    if judge.get("mode") != "sandbox":
+        return True
+    append = judge.get("append") or ""
+    if not _judge_append_ok(lang_key, append):
+        return False
+    starter = (pr.get("starter") or "").strip()
+    if style == "predict":
+        # 预测题的代码放题面，避免学习者直接运行 starter 拿到答案。
+        if starter:
+            pr["task"] = (str(pr.get("task") or "").rstrip() + "\n代码：\n" + starter)[:500]
+            pr["starter"] = ""
+        return True
+    if not starter:
+        return True
+    if not _starter_lang_ok(lang_key, starter):
+        return False
+    if style == "rewrite":
+        return True  # 改写题的 starter 就是原始写法，不是答案本身
+    if lang_key not in ("python", "javascript", "typescript"):
+        return True  # 编译型题不在这一层跑 starter，避免误判
+    try:
+        passed, _ = await teach.run_sandbox_check(starter, append, lang_key, timeout=10)
+        return not passed
+    except Exception:
+        return True
+
+
 async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str | None = None,
                     style: str | None = None, bloom: str | None = None) -> dict:
     concept = curriculum.is_concept(pack_id, point["id"])
@@ -566,36 +637,51 @@ async def _generate(pack_id: str, point: dict, avoid: list[str], variant_of: str
     if bloom not in BLOOM_LEVELS:
         bloom = random.choice(STYLE_BLOOMS.get(style, BLOOM_LEVELS))
     style_label = pool[style]
+    lang_name = packs.PACKS.get(pack_id, {}).get("name", pack_id)
+    _, _, lang_key = teach._judge_spec(pack_id)
     seen = {t.strip() for t in avoid if t}
     pr = None
-    for attempt in range(2):
+    reason = ""
+    valid = False
+    for attempt in range(3):
         avoid_txt = ("已出过的题（不要重复）：\n" + "\n".join(f"- {t}" for t in avoid)) if avoid else ""
         base_txt = (f"\n这道题刚做对，请基于它做同考点变形，换数据、场景或问法，不要原样重复：\n- {variant_of}"
                     if variant_of else "")
         if attempt:
-            base_txt += "\n上一版题面与已有题完全相同，必须换数据、场景或问法，不能再一样。"
+            base_txt += f"\n上一版不合格，必须修正：{reason or '题面与已有题重复，换结构'}"
         if concept:
             pr = await teach._gen_choice(CHOICE_VARIANT_PROMPT.format(
                 title=point["title"], goal=point["goal"], avoid=avoid_txt, base=base_txt,
-                style_label=style_label, bloom=bloom,
+                style_label=style_label, bloom=bloom, lang=lang_name,
                 judge_schema=teach.CHOICE_SCHEMA), temperature=0.7)
         else:
             desc, schema, _ = teach._judge_spec(pack_id)
             raw = await llm.chat(
                 [{"role": "user", "content": VARIANT_PROMPT.format(
                     title=point["title"], goal=point["goal"], avoid=avoid_txt, base=base_txt,
-                    style_label=style_label, bloom=bloom,
+                    style_label=style_label, bloom=bloom, lang=lang_name,
                     judge_desc=desc, judge_schema=schema, judge_rules=teach.judge_rules(pack_id))}],
                 temperature=0.7,
                 max_tokens=1500,
             )
             pr = teach._parse_json(raw)
             if not pr.get("task") or not pr.get("judge"):
-                raise RuntimeError("练习题结果缺少 task/judge")
-        if (pr.get("task") or "").strip() not in seen:
-            break
-    if (pr.get("task") or "").strip() in seen:
-        raise RuntimeError("变形题题面与原题重复")
+                reason = "结果缺少 task/judge"
+                continue
+        task = (pr.get("task") or "").strip()
+        if not task:
+            reason = "题面为空"
+            continue
+        if task in seen:
+            reason = "题面与已有题重复，必须换结构"
+            continue
+        if not await _valid_generated(pack_id, pr, style, lang_key):
+            reason = "starter 不能直接通过判题，且判题代码必须和目标语言一致"
+            continue
+        valid = True
+        break
+    if not valid:
+        raise RuntimeError("题目生成不合格，请重试")
     return {"id": "pr" + uuid.uuid4().hex[:8], "pack_id": pack_id, "point_id": point["id"],
             "task": pr["task"], "starter": pr.get("starter", ""), "judge": pr["judge"],
             "style": style, "bloom": bloom}

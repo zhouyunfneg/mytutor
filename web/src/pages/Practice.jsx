@@ -506,7 +506,7 @@ export default function Practice() {
           </span>
         )}
       </div>
-      <h2 className="font-display text-base font-bold leading-snug mb-3">{cur.problem.task}</h2>
+      <h2 className="font-display text-base font-bold leading-snug mb-3 whitespace-pre-wrap">{cur.problem.task}</h2>
       {cur.problem.source && (
         <div className="text-[10px] text-ink-faint mb-3">
           精选练习 · <a className="text-pine hover:underline" href={cur.problem.source_url} target="_blank" rel="noreferrer">{cur.problem.source}</a>
