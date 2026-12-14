@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import activity, auth, config, kb, llm, notes, packs, practice, runner, teach
 
-app = FastAPI(title="MyTutor", version="0.8.19")
+app = FastAPI(title="MyTutor", version="0.8.20")
 
 app.add_middleware(
     CORSMiddleware,
@@ -319,6 +319,21 @@ class TeachSubmit(BaseModel):
 async def teach_submit(pack_id: str, body: TeachSubmit):
     try:
         await teach.submit(pack_id, body.code, body.choice)
+        return teach.state(pack_id)
+    except Exception as e:
+        return _teach_err(e)
+
+
+class TeachAppeal(BaseModel):
+    code: str = ""
+    choice: int | None = None
+    reason: str = ""
+
+
+@app.post("/api/teach/{pack_id}/appeal")
+async def teach_appeal(pack_id: str, body: TeachAppeal):
+    try:
+        await teach.submit(pack_id, body.code, body.choice, appeal=True, reason=body.reason)
         return teach.state(pack_id)
     except Exception as e:
         return _teach_err(e)

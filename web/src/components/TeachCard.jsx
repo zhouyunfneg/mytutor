@@ -42,6 +42,11 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
   const [clarifying, setClarifying] = useState(false);
   // 做题/巩固阶段「换一题」：坏题卡壳的出口，独立 changing，不占用提交按钮的 busy
   const [changing, setChanging] = useState(false);
+  // 判题有误兜底：确认答案符合题意后按做对进入下一步；独立 appealBusy
+  const [appealOpen, setAppealOpen] = useState(false);
+  const [appealReason, setAppealReason] = useState('');
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealErr, setAppealErr] = useState(null);
   // 正文页签：content=题目/讲解，explain=做题时回看讲解，qa=问老师独立面板
   const [bodyTab, setBodyTab] = useState('content');
   // 选择/判断题：当前选中选项下标（null=未选）；换题/换阶段复位
@@ -58,7 +63,7 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
   // 阶段/知识点变化（出题、纠错、巩固、下一个点）→ 切回内容页签，题面与提示优先可见
   const stepNow = session?.step;
   const pointNow = session?.point_id;
-  useEffect(() => { setBodyTab('content'); setPicked(null); }, [stepNow, pointNow]);
+  useEffect(() => { setBodyTab('content'); setPicked(null); setAppealOpen(false); setAppealReason(''); setAppealErr(null); }, [stepNow, pointNow]);
   // 提问框随内容长高（上限 112px），清空后复位；未超上限不露滚动条
   useEffect(() => {
     const el = taRef.current;
@@ -106,9 +111,37 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
     }
   };
 
+  // 判题有误兜底：确认答案符合题意后，按做对进入下一步，并记录人工判定
+  const appealJudge = async () => {
+    if (appealBusy) return;
+    setAppealBusy(true);
+    setAppealErr(null);
+    try {
+      const r = await api.post(`/api/teach/${packId}/appeal`, {
+        code: isChoice ? '' : code,
+        choice: isChoice ? picked : null,
+        reason: appealReason.trim(),
+      });
+      if (r && r.ok === false) setAppealErr(r.error);
+      else {
+        setAppealOpen(false);
+        setAppealReason('');
+        await refresh();
+      }
+    } catch (e) {
+      setAppealErr(String(e.message || e));
+    } finally {
+      setAppealBusy(false);
+    }
+  };
+
   const call = async (path, body) => {
     setBusy(true);
     setErr(null);
+    if (path === 'submit') {
+      setAppealOpen(false);
+      setAppealErr(null);
+    }
     try {
       const r = await api.post(`/api/teach/${packId}/${path}`, body);
       if (r && r.ok === false) setErr(r.error);
@@ -514,6 +547,45 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
               <pre className="bg-night text-paper/80 px-4 py-3 text-xs leading-5 font-mono overflow-x-auto whitespace-pre-wrap max-h-40 overflow-y-auto">
                 {s.last_output}
               </pre>
+            </div>
+          )}
+          {isCorrecting && (
+            <div className="mt-3">
+              {!appealOpen ? (
+                <button
+                  type="button"
+                  className="text-[11px] text-ink-faint hover:text-cinnabar transition-colors"
+                  onClick={() => { setAppealOpen(true); setAppealErr(null); }}
+                >
+                  判题有误？
+                </button>
+              ) : (
+                <div className="border-t border-line/60 pt-3">
+                  <p className="text-[11px] text-ink-faint leading-relaxed">
+                    如果确认答案符合题意，可标记为通过；会记录这次人工判定，并进入下一步。
+                  </p>
+                  <textarea
+                    className="field w-full mt-2 text-xs"
+                    rows={2}
+                    placeholder="说明哪里判错了（可选）"
+                    value={appealReason}
+                    onChange={(e) => setAppealReason(e.target.value)}
+                  />
+                  <div className="flex items-center gap-2 mt-2">
+                    <button type="button" className="btn-seal text-xs px-3 py-1.5" disabled={appealBusy} onClick={appealJudge}>
+                      {appealBusy ? '处理中…' : '确认标记为通过'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs px-3 py-1.5"
+                      onClick={() => { setAppealOpen(false); setAppealReason(''); setAppealErr(null); }}
+                    >
+                      取消
+                    </button>
+                  </div>
+                  {appealErr && <p className="text-[10px] text-cinnabar mt-1">{appealErr}</p>}
+                </div>
+              )}
             </div>
           )}
         </>

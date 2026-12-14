@@ -677,7 +677,8 @@ async def clarify(pack_id: str) -> dict:
     return s
 
 
-async def submit(pack_id: str, code: str, choice: int | None = None) -> dict:
+async def submit(pack_id: str, code: str, choice: int | None = None, appeal: bool = False,
+                 reason: str = "") -> dict:
     s = load_session(pack_id)
     if not s or s["step"] not in ("exercise", "correcting", "consolidate", "consolidate_correcting"):
         raise ValueError("当前不在可提交步骤")
@@ -685,7 +686,16 @@ async def submit(pack_id: str, code: str, choice: int | None = None) -> dict:
     ex = s["consolidate"] if is_cons else s["exercise"]
     judge = ex["judge"]
     output = ""
-    if judge["mode"] == "choice":
+    if appeal:
+        # 判题有误兜底：不跑判题，直接按做对进入下一步；保留人工判定审计。
+        passed = True
+        s.setdefault("appeals", []).append({
+            "task": ex["task"], "code": (code or "")[:600], "choice": choice,
+            "step": s["step"], "reason": (reason or "")[:200],
+            "date": datetime.now().astimezone().isoformat(timespec="seconds"),
+        })
+        s["appeals"] = s["appeals"][-50:]
+    elif judge["mode"] == "choice":
         opts = judge["options"]
         if type(choice) is not int or not 0 <= choice < len(opts):
             raise ValueError("请先选一个选项再提交")
