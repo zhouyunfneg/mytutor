@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import activity, auth, config, kb, llm, notes, packs, practice, runner, teach
 
-app = FastAPI(title="MyTutor", version="0.8.20")
+app = FastAPI(title="MyTutor", version="0.8.21")
 
 app.add_middleware(
     CORSMiddleware,
@@ -339,6 +339,21 @@ async def teach_appeal(pack_id: str, body: TeachAppeal):
         return _teach_err(e)
 
 
+class TeachReview(BaseModel):
+    code: str = ""
+    choice: int | None = None
+    output: str = ""
+    hint: str = ""
+
+
+@app.post("/api/teach/{pack_id}/review")
+async def teach_review(pack_id: str, body: TeachReview):
+    try:
+        return await teach.ai_review(pack_id, body.code, body.choice, body.output, body.hint)
+    except Exception as e:
+        return _teach_err(e)
+
+
 @app.post("/api/teach/{pack_id}/retry")
 async def teach_retry(pack_id: str):
     try:
@@ -452,6 +467,25 @@ async def practice_appeal(body: PracticeAppeal):
     try:
         return practice.appeal(body.pack_id, body.problem_id, body.code, body.choice,
                                body.reason, body.mode)
+    except Exception as e:
+        return _teach_err(e)
+
+
+class PracticeReview(BaseModel):
+    pack_id: str
+    problem_id: str
+    code: str = ""
+    choice: int | None = None
+    mode: str | None = None
+    output: str = ""
+    hint: str = ""
+
+
+@app.post("/api/practice/review")
+async def practice_review(body: PracticeReview):
+    try:
+        return await practice.ai_review(body.pack_id, body.problem_id, body.code, body.choice,
+                                        body.mode, body.output, body.hint)
     except Exception as e:
         return _teach_err(e)
 

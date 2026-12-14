@@ -167,10 +167,10 @@ VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：
 - 设计题：把该知识点放进一个两步小任务里；starter 只能是骨架或空。
 题面必须让学习者动手做、判断或改错，不能只是复述概念。
 认知层次「{bloom}」用来控制思考深度：理解=判断或说清为什么，应用=在新场景动手，分析=找错/对比/预测，综合=把两步组合成一个小任务。
+题面要求打印数组/列表时，必须写清输出格式（例如明确要求用 join(',') 或逐项打印）；判题期望要与题面要求的显示一致，不能一边要求直接打印数组、一边按去掉方括号和空格的字符串比对。
 避免同质化：不要重复已出题的结构；若已有同类题，换认知动作，而不是只换例子。"""
 
 CAUSE_PROMPT = """学习者这道题做错了。用一句话点出他错在哪（错因，不是提示）。
-
 题面：{task}
 学习者代码：
 {code}
@@ -1053,7 +1053,7 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
 
 
 def appeal(pack_id: str, problem_id: str, code: str = "", choice: int | None = None,
-           reason: str = "", mode: str | None = None) -> dict:
+           reason: str = "", mode: str | None = None, source: str = "manual") -> dict:
     """判题有误兜底：学习者确认代码符合题意后，按做对记账并清掉错题。
 
     仍保留完整审计：题面、代码/选项、申诉说明、模式与日期都记进 appeals；
@@ -1102,7 +1102,7 @@ def appeal(pack_id: str, problem_id: str, code: str = "", choice: int | None = N
     ap = {"id": "ap" + uuid.uuid4().hex[:8], "pack_id": pack_id,
           "point_id": pr["point_id"], "problem_id": pr["id"], "task": pr["task"],
           "code": (code or "")[:600], "choice": choice, "reason": (reason or "")[:200],
-          "mode": mode or "point", "date": today}
+          "mode": mode or "point", "source": source, "date": today}
     st.setdefault("appeals", []).append(ap)
     st["appeals"] = st["appeals"][-200:]
     _save(st)
@@ -1113,6 +1113,51 @@ def appeal(pack_id: str, problem_id: str, code: str = "", choice: int | None = N
     if manual_batch is not None:
         out["manual"] = _manual_info(manual_batch)
     return out
+
+
+async def ai_review(pack_id: str, problem_id: str, code: str = "", choice: int | None = None,
+                    mode: str | None = None, output: str = "", hint: str = "") -> dict:
+    """AI 复核：程序判错后，让模型综合题面、答案、判题标准判断是否其实正确。
+
+    判题标准只给模型看，不出现在返回值里；复核为正确时按做对记账并留 AI 审计。
+    """
+    st = _load()
+    pr = _find_problem(st, pack_id, problem_id)
+    if not pr:
+        raise ValueError("题目不存在或已过期，请换一题")
+    tree = packs.load_tree(pack_id)
+    point = teach.find_point(tree, pr["point_id"]) if tree else None
+    if not point:
+        raise ValueError("技能树里没有这道题的知识点")
+    judge = pr.get("judge") or {}
+    if judge.get("mode") == "choice":
+        opts = judge.get("options") or []
+        attempt = opts[choice] if type(choice) is int and 0 <= choice < len(opts) else "（未选择）"
+    else:
+        attempt = code or "（空代码）"
+    feedback = (hint or output or "（无）")[:800]
+    raw = await llm.chat(
+        [{"role": "user", "content": teach.AI_REVIEW_PROMPT.format(
+            title=point["title"], goal=point["goal"], task=pr["task"],
+            attempt=attempt[:2000], judge=json.dumps(judge, ensure_ascii=False)[:3000],
+            feedback=feedback)}],
+        temperature=0.1,
+        max_tokens=600,
+    )
+    verdict = teach._parse_json(raw)
+    correct = bool(verdict.get("correct"))
+    rev = {"correct": correct, "confidence": str(verdict.get("confidence") or "medium"),
+           "reason": str(verdict.get("reason") or "")[:200]}
+    st.setdefault("ai_reviews", []).append({
+        **rev, "pack_id": pack_id, "point_id": pr["point_id"], "problem_id": pr["id"],
+        "task": pr["task"], "code": (code or "")[:600], "choice": choice,
+        "mode": mode or "point", "date": _iso(_today())})
+    st["ai_reviews"] = st["ai_reviews"][-200:]
+    _save(st)
+    if not correct:
+        return {"ok": True, "correct": False, "ai_review": rev}
+    out = appeal(pack_id, problem_id, code, choice, f"AI 复核：{rev['reason']}", mode, source="ai")
+    return {**out, "correct": True, "ai_review": rev}
 
 
 async def hint(pack_id: str, problem_id: str, code: str, choice: int | None = None) -> dict:

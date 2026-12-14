@@ -47,6 +47,9 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
   const [appealReason, setAppealReason] = useState('');
   const [appealBusy, setAppealBusy] = useState(false);
   const [appealErr, setAppealErr] = useState(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiErr, setAiErr] = useState(null);
+  const [aiNote, setAiNote] = useState(null);
   // 正文页签：content=题目/讲解，explain=做题时回看讲解，qa=问老师独立面板
   const [bodyTab, setBodyTab] = useState('content');
   // 选择/判断题：当前选中选项下标（null=未选）；换题/换阶段复位
@@ -63,7 +66,7 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
   // 阶段/知识点变化（出题、纠错、巩固、下一个点）→ 切回内容页签，题面与提示优先可见
   const stepNow = session?.step;
   const pointNow = session?.point_id;
-  useEffect(() => { setBodyTab('content'); setPicked(null); setAppealOpen(false); setAppealReason(''); setAppealErr(null); }, [stepNow, pointNow]);
+  useEffect(() => { setBodyTab('content'); setPicked(null); setAppealOpen(false); setAppealReason(''); setAppealErr(null); setAiErr(null); setAiNote(null); }, [stepNow, pointNow]);
   // 提问框随内容长高（上限 112px），清空后复位；未超上限不露滚动条
   useEffect(() => {
     const el = taRef.current;
@@ -135,12 +138,37 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
     }
   };
 
+  // AI 复核：综合题面、答案与判题标准判断是否其实正确
+  const reviewByAI = async () => {
+    if (aiBusy) return;
+    setAiBusy(true);
+    setAiErr(null);
+    setAiNote(null);
+    try {
+      const r = await api.post(`/api/teach/${packId}/review`, {
+        code: isChoice ? '' : code,
+        choice: isChoice ? picked : null,
+        output: session?.last_output || '',
+        hint: session?.hint || '',
+      });
+      if (r && r.ok === false) setAiErr(r.error);
+      else if (r.correct) await refresh();
+      else setAiNote(r.ai_review?.reason || 'AI 复核认为还不对，再检查一下题意。');
+    } catch (e) {
+      setAiErr(String(e.message || e));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const call = async (path, body) => {
     setBusy(true);
     setErr(null);
     if (path === 'submit') {
       setAppealOpen(false);
       setAppealErr(null);
+      setAiErr(null);
+      setAiNote(null);
     }
     try {
       const r = await api.post(`/api/teach/${packId}/${path}`, body);
@@ -552,13 +580,30 @@ export default function TeachCard({ packId, session, refresh, code, onLoadStarte
           {isCorrecting && (
             <div className="mt-3">
               {!appealOpen ? (
-                <button
-                  type="button"
-                  className="text-[11px] text-ink-faint hover:text-cinnabar transition-colors"
-                  onClick={() => { setAppealOpen(true); setAppealErr(null); }}
-                >
-                  判题有误？
-                </button>
+                <>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      className="text-[11px] text-ink-faint hover:text-pine transition-colors"
+                      disabled={aiBusy}
+                      onClick={reviewByAI}
+                    >
+                      {aiBusy ? 'AI 复核中…' : '让 AI 复核'}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-[11px] text-ink-faint hover:text-cinnabar transition-colors"
+                      onClick={() => { setAppealOpen(true); setAppealErr(null); }}
+                    >
+                      判题有误？
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-ink-faint mt-1 leading-relaxed">
+                    AI 会同时看题面、你的答案和判题标准；只判断对错，不直接给答案。
+                  </p>
+                  {aiErr && <p className="text-[10px] text-cinnabar mt-1">{aiErr}</p>}
+                  {aiNote && <p className="text-[10px] text-cinnabar mt-1">AI 复核认为还不对：{aiNote}</p>}
+                </>
               ) : (
                 <div className="border-t border-line/60 pt-3">
                   <p className="text-[11px] text-ink-faint leading-relaxed">

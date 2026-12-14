@@ -131,7 +131,8 @@ EXERCISE_PROMPT = """为下面的微知识点出 1 道动手小题。
 题目只考当前这一个知识点：只用讲解内容里出现过的语法、标签和 API，绝不引入没学过的内容；5 分钟内能做完。
 面向零基础：题面具体可操作、不绕弯；starter 给好骨架降低动手门槛（留关键空让学习者填，别替他写完）；检查项贴合新手能独立完成的小任务，不考偏门细节。
 题面要求“打印/输出”时，按程序实际显示的结果写：字符串值打印不带引号（typeof 的结果是 number / string，不是带引号的“number”）；除非明确要求带引号格式，不要把字符串字面量的引号当成输出。
-题面里的初值与要求必须自洽：?? 只在左侧为 null 或 undefined 时兜底，0、""、false 不会兜底；禁止写「让 0 兜底为 100」这类做不到的要求，初值是 0 / "" / false 时要写成「用 `变量 ?? 兜底值` 取出结果并打印」，判题期望按语言实际语义写，也不要要求学习者改题面给定的初值。"""
+题面里的初值与要求必须自洽：?? 只在左侧为 null 或 undefined 时兜底，0、""、false 不会兜底；禁止写「让 0 兜底为 100」这类做不到的要求，初值是 0 / "" / false 时要写成「用 `变量 ?? 兜底值` 取出结果并打印」，判题期望按语言实际语义写，也不要要求学习者改题面给定的初值。
+题面要求打印数组/列表时，必须写清输出格式（例如明确要求用 join(',') 或逐项打印）；判题期望要与题面要求的显示一致，不能一边要求直接打印数组、一边按去掉方括号和空格的字符串比对。"""
 
 SANDBOX_SCHEMA = '{"mode": "sandbox", "append": "判题代码字符串"}'
 AI_SCHEMA = '{"mode": "ai", "checklist": ["检查项1", "..."]}'
@@ -188,7 +189,6 @@ HINT_PROMPT = """学习者做错了这道题。给一条提示帮他自己改对
 题面给定初值时，不要让学习者去改初值来迎合判题；先按题面与语言语义核对，指出 ?? / || 之类运算的真实触发条件。"""
 
 AI_JUDGE_PROMPT = """逐条核对学习者的代码是否满足检查项。
-
 题面：{task}
 检查项：{checklist}
 学习者代码：
@@ -203,6 +203,23 @@ AI_JUDGE_PROMPT = """逐条核对学习者的代码是否满足检查项。
 
 只输出 JSON：{{"pass": true/false, "hint": "未通过时给≤150字方向性提示，不给答案；通过时为空字符串"}}"""
 
+AI_REVIEW_PROMPT = """你是严格的题目复核老师。平台自动判题认为学习者答案错误，但可能是判题标准本身写错。
+
+知识点：{title}
+目标：{goal}
+题面：{task}
+学习者答案（代码或所选选项）：
+{attempt}
+平台判题标准（仅你可见，不要复述给学习者）：
+{judge}
+平台判题输出/提示：{feedback}
+
+请判断：
+1. 严格按题面要求，学习者的答案是否正确？
+2. 判题标准是否与题面自洽？如果标准明显写错（数组打印格式、返回值、语法矛盾等），不要被它带偏。
+3. 如果答案确实正确：correct=true；如果确实不对：correct=false，并指出一处具体问题；都不给完整答案。
+只输出 JSON：{{"correct": true/false, "confidence": "high/medium/low", "reason": "≤100字中文"}}"""
+
 CONSOLIDATE_PROMPT = """学习者已做对原题。出一道变式题巩固同一个知识点：换场景或换数据，难度相当，不引入新知识点。
 
 知识点：{title}
@@ -214,7 +231,8 @@ CONSOLIDATE_PROMPT = """学习者已做对原题。出一道变式题巩固同�
 {{"task": "...", "starter": "...", "judge": {judge_schema}}}
 {judge_rules}
 只用讲解内容里出现过的语法、标签和 API，绝不引入没学过的内容；面向零基础：题面具体可操作，5 分钟内能做完。
-变式题同样要自洽：题面给定初值时，不要要求做不到的结果（如让 0 被 ?? 兜底），也不要要求学习者改初值；判题只判题面明确要求的输出。"""
+变式题同样要自洽：题面给定初值时，不要要求做不到的结果（如让 0 被 ?? 兜底），也不要要求学习者改初值；判题只判题面明确要求的输出。
+题面要求打印数组/列表时，必须写清输出格式（例如明确要求用 join(',') 或逐项打印）；判题期望要与题面要求的显示一致，不能一边要求直接打印数组、一边按去掉方括号和空格的字符串比对。"""
 
 SUMMARY_PROMPT = """用中文写一段{kind}总结，回顾下面这些微知识点（只回顾，不讲新内容）：
 {points}
@@ -793,6 +811,47 @@ async def submit(pack_id: str, code: str, choice: int | None = None, appeal: boo
         s["step"] = "consolidate_correcting" if is_cons else "correcting"
     save_session(s)
     return s
+
+
+async def ai_review(pack_id: str, code: str = "", choice: int | None = None,
+                    output: str = "", hint: str = "") -> dict:
+    """AI 复核：程序判错后，让模型综合题面、答案、判题标准判断是否其实正确。"""
+    s = load_session(pack_id)
+    if not s or s["step"] not in ("exercise", "correcting", "consolidate", "consolidate_correcting"):
+        raise ValueError("当前不在可复核步骤")
+    is_cons = s["step"].startswith("consolidate")
+    ex = s["consolidate"] if is_cons else s["exercise"]
+    judge = ex["judge"]
+    tree = packs.load_tree(pack_id)
+    p = find_point(tree, s["point_id"])
+    if not p:
+        raise ValueError("当前知识点不存在")
+    if judge.get("mode") == "choice":
+        opts = judge.get("options") or []
+        attempt = opts[choice] if type(choice) is int and 0 <= choice < len(opts) else "（未选择）"
+    else:
+        attempt = code or "（空代码）"
+    raw = await llm.chat(
+        [{"role": "user", "content": AI_REVIEW_PROMPT.format(
+            title=p["title"], goal=p["goal"], task=ex["task"], attempt=attempt[:2000],
+            judge=json.dumps(judge, ensure_ascii=False)[:3000],
+            feedback=(hint or output or "（无）")[:800])}],
+        temperature=0.1,
+        max_tokens=600,
+    )
+    verdict = _parse_json(raw)
+    correct = bool(verdict.get("correct"))
+    rev = {"correct": correct, "confidence": str(verdict.get("confidence") or "medium"),
+           "reason": str(verdict.get("reason") or "")[:200]}
+    s.setdefault("ai_reviews", []).append({
+        **rev, "step": s["step"], "task": ex["task"], "code": (code or "")[:600],
+        "choice": choice, "date": datetime.now().astimezone().isoformat(timespec="seconds")})
+    s["ai_reviews"] = s["ai_reviews"][-50:]
+    save_session(s)
+    if not correct:
+        return {"ok": True, "correct": False, "ai_review": rev}
+    st = await submit(pack_id, code, choice, appeal=True, reason=f"AI 复核：{rev['reason']}")
+    return {"ok": True, "correct": True, "ai_review": rev, "state": st}
 
 
 async def retry(pack_id: str) -> dict:
