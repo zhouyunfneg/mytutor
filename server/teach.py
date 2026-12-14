@@ -341,8 +341,8 @@ def _sandbox_full(code: str, append: str, lang: str, *, tolerant: bool = False) 
 
     不靠模型自觉——曾实测模型生成"重新 exec 源文件"的判题代码，
     会把自己也再执行一遍导致无限递归。底座直接提供输出变量杜绝这类写法。
-    tolerant 只用于 JS/TS 的二次判定：忽略行尾空白与句末标点，避免
-    题面里的说明句号被当成输出内容，让正确代码因一个句号判错。
+    tolerant 只用于 JS/TS 的二次判定：先把中文标点归一成英文标点，再忽略行尾
+    空白与句末标点，避免「你好，小明」与「你好,小明」这种无关标点差异把正确代码判错。
     """
     if lang == "python":
         return (
@@ -361,7 +361,14 @@ def _sandbox_full(code: str, append: str, lang: str, *, tolerant: bool = False) 
     # 非字符串值按 console.log 的显示语义转成文本：String(NaN) 是 "NaN"，
     # 不能走 JSON.stringify，否则 NaN / Infinity 都会变成 "null"，数值题全判错。
     trim_line = (
-        "const _mt_line = (s) => s.replace(/[\\s。．.！？!?]+$/, '');\n"
+        "const _mt_line = (s) => s\n"
+        "  .replace(/[，]/g, ',')\n"
+        "  .replace(/[。]/g, '.')\n"
+        "  .replace(/[：]/g, ':')\n"
+        "  .replace(/[；]/g, ';')\n"
+        "  .replace(/[！]/g, '!')\n"
+        "  .replace(/[？]/g, '?')\n"
+        "  .replace(/[\\s。．.！？!?]+$/, '');\n"
         "const _mt_lines = _mt_captured.map(_mt_line);\n"
         if tolerant else
         "const _mt_lines = _mt_captured;\n"

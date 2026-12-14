@@ -163,7 +163,7 @@ VARIANT_PROMPT = """为下面的微知识点出 1 道动手练习题（变式：
 - 预测题：把要预测的代码写在题面里，starter 留空，让学习者把预测结果打印出来（判题只比较输出）。
 - 排错题：给一段**确实有 1 处错误**的代码；这段代码不能直接通过判题，否则等于送答案。
 - 补全题：给半成品代码，留 1~2 个关键空让学习者补全；starter 不能已经能通过判题。
-- 改写题：首行给原始写法，starter 可以放原始代码，让学习者改写成等价形式。
+- 改写题：首行给原始写法，starter 可以放原始代码，让学习者改写成等价形式；判题只检查输出与行为，不要检查原函数声明是否还存在，也不要把改写后保留的变量断言成 undefined。
 - 设计题：把该知识点放进一个两步小任务里；starter 只能是骨架或空。
 题面必须让学习者动手做、判断或改错，不能只是复述概念。
 认知层次「{bloom}」用来控制思考深度：理解=判断或说清为什么，应用=在新场景动手，分析=找错/对比/预测，综合=把两步组合成一个小任务。
@@ -605,6 +605,9 @@ async def _valid_generated(pack_id: str, pr: dict, style: str, lang_key: str) ->
         return True
     append = judge.get("append") or ""
     if not _judge_append_ok(lang_key, append):
+        return False
+    if style == "rewrite" and "typeof" in append and "undefined" in append:
+        # 改写题最常见的错误判题：要求改写成函数表达式，却断言变量必须 undefined。
         return False
     starter = (pr.get("starter") or "").strip()
     if style == "predict":
