@@ -58,6 +58,10 @@ export default function Practice() {
   const [manualBusy, setManualBusy] = useState(false);
   const [manualErr, setManualErr] = useState(null);
   const [manualEditing, setManualEditing] = useState(false);
+  const [appealOpen, setAppealOpen] = useState(false);
+  const [appealReason, setAppealReason] = useState('');
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealErr, setAppealErr] = useState(null);
   const { reportContext } = useStudyTimer();
 
   useEffect(() => {
@@ -129,6 +133,9 @@ export default function Practice() {
     setAskErr(null);
     setPendingQ(null);
     setMTab('problem');
+    setAppealOpen(false);
+    setAppealReason('');
+    setAppealErr(null);
     if (r.problem?.starter) {
       setInject({ lang: LOCK_LANG[r.pack_id] || 'python', code: r.problem.starter, n: Date.now() });
     }
@@ -173,6 +180,8 @@ export default function Practice() {
     if (!cur) return;
     setBusy('submit');
     setHintOnly(null);
+    setAppealOpen(false);
+    setAppealErr(null);
     try {
       const r = await api.post('/api/practice/submit', {
         pack_id: cur.pack_id, problem_id: cur.problem.id,
@@ -210,6 +219,36 @@ export default function Practice() {
       setErr(String(e.message || e));
     } finally {
       setBusy(null);
+    }
+  };
+
+  // 判题有误兜底：确认后按做对记账，清掉错题并记录人工判定
+  const submitAppeal = async () => {
+    if (!cur || appealBusy) return;
+    const choiceMode = cur.problem?.judge?.mode === 'choice';
+    setAppealBusy(true);
+    setAppealErr(null);
+    try {
+      const r = await api.post('/api/practice/appeal', {
+        pack_id: cur.pack_id, problem_id: cur.problem.id,
+        code: choiceMode ? '' : mirror.code,
+        choice: choiceMode ? picked : null,
+        reason: appealReason.trim(), mode: cur.mode || null,
+      });
+      if (r && r.ok === false) setAppealErr(r.error);
+      else {
+        setVerdict({ ...r, pass: true, appeal: true });
+        if (r.manual) setCur((c) => (c ? { ...c, manual: r.manual } : c));
+        if (r.weekly) setCur((c) => (c ? { ...c, weekly: { ...(c.weekly || {}), ...r.weekly } } : c));
+        setAppealOpen(false);
+        setAppealReason('');
+        refreshWrong();
+        refreshOv();
+      }
+    } catch (e) {
+      setAppealErr(String(e.message || e));
+    } finally {
+      setAppealBusy(false);
     }
   };
 
@@ -560,13 +599,15 @@ export default function Practice() {
 
       {verdict?.pass && (
         <div className="border border-pine/40 bg-pine/5 rounded-lg px-3 py-2.5 mb-3 fade-up">
-          <div className="text-sm text-pine font-medium">做对了 ✓</div>
+          <div className="text-sm text-pine font-medium">{verdict.appeal ? '已标记为通过 ✓' : '做对了 ✓'}</div>
           <div className="text-[11px] text-ink-soft mt-1">
-            {cur.mode === 'manual'
-              ? `手动练习完成 ${verdict.manual?.done ?? 1}/${verdict.manual?.total ?? 5} 个点 · 不影响复习排期`
-              : cur.mode === 'weekly'
-                ? `本周已完成 ${verdict.weekly?.done ?? 1}/${verdict.weekly?.capacity ?? 12} 题`
-                : `第 ${verdict.sched?.reps ?? 1} 次做对 · 下次复习 ${verdict.sched?.interval ?? 1} 天后（${verdict.sched?.due ? fmtDue(verdict.sched.due) : '—'}）`}
+            {verdict.appeal
+              ? '已按你的确认标记为通过 · 已记录本次人工判定'
+              : cur.mode === 'manual'
+                ? `手动练习完成 ${verdict.manual?.done ?? 1}/${verdict.manual?.total ?? 5} 个点 · 不影响复习排期`
+                : cur.mode === 'weekly'
+                  ? `本周已完成 ${verdict.weekly?.done ?? 1}/${verdict.weekly?.capacity ?? 12} 题`
+                  : `第 ${verdict.sched?.reps ?? 1} 次做对 · 下次复习 ${verdict.sched?.interval ?? 1} 天后（${verdict.sched?.due ? fmtDue(verdict.sched.due) : '—'}）`}
             {verdict.wrong_removed && <span className="text-pine ml-2">· 已从错题本消除</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-2">
@@ -604,6 +645,43 @@ export default function Practice() {
             {cur.mode === 'weekly'
               ? ' · 下周综合练习会再出现这一题'
               : cur.mode === 'manual' ? ' · 不影响每周/每日排期' : ' · 复习排期归零，明天重来'}
+          </div>
+          <div className="mt-2">
+            {!appealOpen ? (
+              <button
+                type="button"
+                className="text-[10px] text-ink-faint hover:text-cinnabar transition-colors"
+                onClick={() => { setAppealOpen(true); setAppealErr(null); }}
+              >
+                判题有误？
+              </button>
+            ) : (
+              <div className="border-t border-line/60 pt-2">
+                <p className="text-[10px] text-ink-faint leading-relaxed">
+                  如果确认代码符合题意，可标记为通过；会记录这次人工判定，并清掉错题。
+                </p>
+                <textarea
+                  className="field w-full mt-1.5 text-xs"
+                  rows={2}
+                  placeholder="说明哪里判错了（可选）"
+                  value={appealReason}
+                  onChange={(e) => setAppealReason(e.target.value)}
+                />
+                <div className="flex items-center gap-2 mt-1.5">
+                  <button type="button" className="btn-seal text-[11px] px-3 py-1" disabled={appealBusy} onClick={submitAppeal}>
+                    {appealBusy ? '处理中…' : '确认标记为通过'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost text-[11px] px-3 py-1"
+                    onClick={() => { setAppealOpen(false); setAppealReason(''); setAppealErr(null); }}
+                  >
+                    取消
+                  </button>
+                </div>
+                {appealErr && <p className="text-[10px] text-cinnabar mt-1">{appealErr}</p>}
+              </div>
+            )}
           </div>
         </div>
       )}

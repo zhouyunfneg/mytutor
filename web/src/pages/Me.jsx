@@ -201,7 +201,7 @@ function PracticeStats({ stats }) {
         </div>
       )}
       <p className="text-[10px] text-ink-faint mt-3 leading-relaxed">
-        总数沿用已有提交记录；按语言拆分的数量从本次更新后开始累计。
+        总数沿用已有提交记录；历史部分按出题记录比例估算，之后按实际提交累计。
       </p>
     </div>
   );

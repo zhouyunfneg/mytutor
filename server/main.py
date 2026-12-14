@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import activity, auth, config, kb, llm, notes, packs, practice, runner, teach
 
-app = FastAPI(title="MyTutor", version="0.8.18")
+app = FastAPI(title="MyTutor", version="0.8.19")
 
 app.add_middleware(
     CORSMiddleware,
@@ -419,6 +419,24 @@ async def practice_submit(body: PracticeSubmit):
     try:
         return await practice.submit(body.pack_id, body.problem_id, body.code, body.wrong_id,
                                      body.choice, mode=body.mode)
+    except Exception as e:
+        return _teach_err(e)
+
+
+class PracticeAppeal(BaseModel):
+    pack_id: str
+    problem_id: str
+    code: str = ""
+    choice: int | None = None
+    reason: str = ""
+    mode: str | None = None
+
+
+@app.post("/api/practice/appeal")
+async def practice_appeal(body: PracticeAppeal):
+    try:
+        return practice.appeal(body.pack_id, body.problem_id, body.code, body.choice,
+                               body.reason, body.mode)
     except Exception as e:
         return _teach_err(e)
 

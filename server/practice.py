@@ -351,6 +351,10 @@ def _weekly_plan(st: dict) -> dict:
             plans.pop(old, None)
     plan.setdefault("capacity", WEEKLY_SIZE)
     plan.setdefault("items", [])
+    if "start" not in plan or "end" not in plan:
+        monday, sunday = _week_bounds(today)
+        plan.setdefault("start", _iso(monday))
+        plan.setdefault("end", _iso(sunday))
     return plan
 
 
@@ -1041,6 +1045,69 @@ async def submit(pack_id: str, problem_id: str, code: str, wrong_id: str | None 
     out = {"pass": False, "hint": hint, "output": output[:2000], "wrong_id": w["id"],
            "cause": w["cause"], "count": w["count"],
            "sched": _sched_view(st, pack_id, pr["point_id"])}
+    if plan is not None:
+        out["weekly"] = _weekly_info(plan)
+    if manual_batch is not None:
+        out["manual"] = _manual_info(manual_batch)
+    return out
+
+
+def appeal(pack_id: str, problem_id: str, code: str = "", choice: int | None = None,
+           reason: str = "", mode: str | None = None) -> dict:
+    """判题有误兜底：学习者确认代码符合题意后，按做对记账并清掉错题。
+
+    仍保留完整审计：题面、代码/选项、申诉说明、模式与日期都记进 appeals；
+    周练/手动练习改记为完成，每日排期按做对推进，不重新跑判题。
+    """
+    st = _load()
+    pr = _find_problem(st, pack_id, problem_id)
+    if not pr:
+        raise ValueError("题目不存在或已过期，请换一题")
+    tree = packs.load_tree(pack_id)
+    point = teach.find_point(tree, pr["point_id"]) if tree else None
+    if not point:
+        raise ValueError("技能树里没有这道题的知识点")
+    today = _iso(_today())
+    if any(a.get("pack_id") == pack_id and a.get("problem_id") == problem_id
+           and a.get("date") == today for a in st.get("appeals", [])):
+        raise ValueError("这道题今天已经标记过一次了")
+    plan = None
+    weekly_item = None
+    manual_batch = None
+    manual_item = None
+    if mode == "weekly":
+        plan = _weekly_plan(st)
+        weekly_item = next((i for i in plan["items"]
+                            if i["pack_id"] == pack_id and i["point_id"] == pr["point_id"]), None)
+        if weekly_item is None:
+            raise ValueError("这道题不在本周综合练习里")
+        weekly_item.update({"done": True, "result": "pass", "date": today})
+        _touch_wlast(st, pack_id, pr["point_id"])
+    elif mode == "manual":
+        manual_batch = (st.get("manual") or {}).get(pack_id)
+        if not manual_batch:
+            raise ValueError("这组手动练习已失效，请重新生成")
+        manual_item = next((i for i in manual_batch.get("items", [])
+                            if i["point_id"] == pr["point_id"]), None)
+        if manual_item is None:
+            raise ValueError("这道题不在当前手动练习里")
+        manual_item.update({"done": True, "result": "pass", "date": today})
+    else:
+        _sched_pass(st, pack_id, pr["point_id"])
+    st["passed"] = st.get("passed", 0) + 1
+    n = len(st["wrong"])
+    st["wrong"] = [w for w in st["wrong"] if not (
+        w["problem_id"] == pr["id"] and w["pack_id"] == pack_id)]
+    removed = len(st["wrong"]) < n
+    ap = {"id": "ap" + uuid.uuid4().hex[:8], "pack_id": pack_id,
+          "point_id": pr["point_id"], "problem_id": pr["id"], "task": pr["task"],
+          "code": (code or "")[:600], "choice": choice, "reason": (reason or "")[:200],
+          "mode": mode or "point", "date": today}
+    st.setdefault("appeals", []).append(ap)
+    st["appeals"] = st["appeals"][-200:]
+    _save(st)
+    out = {"pass": True, "appeal": True, "appeal_id": ap["id"], "hint": "", "output": "",
+           "wrong_removed": removed, "sched": _sched_view(st, pack_id, pr["point_id"])}
     if plan is not None:
         out["weekly"] = _weekly_info(plan)
     if manual_batch is not None:
