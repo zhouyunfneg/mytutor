@@ -8,6 +8,7 @@ import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
 import { api } from '../api.js';
 import { installEmmet } from '../emmet.js';
 import { installEmbeddedIntellisense } from '../embedded-intellisense.js';
+import { installCIntellisense } from '../c-intellisense.js';
 
 // 本地打包 Monaco，不走 CDN
 self.MonacoEnvironment = {
@@ -262,6 +263,11 @@ export default function CodePanel({ lockLang = null, onCodeChange, inject = null
     if (lang !== 'html') return;
     installEmmet(monaco);
     installEmbeddedIntellisense(monaco);
+  }, [lang]);
+
+  // C / C++ 代码区：关键字、标准库函数、头文件、当前文件标识符与模板补全
+  useEffect(() => {
+    if (lang === 'c' || lang === 'cpp') installCIntellisense(monaco);
   }, [lang]);
 
   // 外部注入代码（载入起始代码）
